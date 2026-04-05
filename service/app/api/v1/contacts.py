@@ -5,6 +5,11 @@ from typing import List, Optional
 from datetime import datetime
 import httpx
 
+from app.core.chatroom_cache import (
+    build_chatroom_name_map,
+    clear_chatroom_name_cache,
+    set_chatroom_name_map,
+)
 from app.core.database import get_db
 from app.models import WechatUser
 from app.schemas.contact import (
@@ -174,4 +179,16 @@ async def sync_contacts(db: AsyncSession = Depends(get_db)):
         synced_count += 1
 
     await db.commit()
+
+    # 联系人同步后刷新群名缓存，避免会话接口使用旧群名
+    clear_chatroom_name_cache()
+    try:
+        chatrooms = await client.get_chatrooms()
+        mapping = build_chatroom_name_map(chatrooms)
+        if mapping:
+            set_chatroom_name_map(mapping)
+    except Exception:
+        # 不阻塞联系人同步结果
+        pass
+
     return {"synced_count": synced_count, "contacts": wechat_contacts}

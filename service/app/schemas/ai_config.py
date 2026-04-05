@@ -6,6 +6,7 @@ from enum import Enum
 
 class AIProviderEnum(str, Enum):
     OPENAI = "openai"
+    DEEPSEEK = "deepseek"
     CLAUDE = "claude"
     DOUBAO = "doubao"
     QWEN = "qwen"
@@ -45,6 +46,7 @@ class AIConfigResponse(BaseModel):
     name: str
     provider: str
     base_url: str
+    api_key: str
     model: str
     temperature: float
     max_tokens: int
@@ -79,6 +81,15 @@ class AITestResult(BaseModel):
     message: str
     model_info: Optional[dict] = None
     response_time: Optional[int] = None  # ms
+
+
+class AIModelsRequest(BaseModel):
+    base_url: str
+    api_key: str
+
+
+class AIModelsResponse(BaseModel):
+    items: List[str]
 
 
 # ============== 人格配置 ==============

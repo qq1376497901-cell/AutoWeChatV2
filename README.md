@@ -61,6 +61,17 @@ AutoWeChatV2/
 
 ## 快速开始
 
+### 启动顺序（重要）
+
+本项目依赖 chatlog 项目提供微信接口，必须按以下顺序：
+
+1. 先启动 chatlog 项目
+2. 启动 chatlog 的 HTTP 服务
+3. 开启自动解密
+4. 再启动本项目后端与前端
+
+详细说明见：[docs/启动说明.md](./docs/启动说明.md)
+
 ### 后端启动
 
 1. 进入后端目录:
@@ -81,7 +92,14 @@ cp .env.example .env
 # 编辑 .env 文件，填入你的配置
 ```
 
-4. 启动服务:
+请确保 `service/.env` 中 `WECHAT_API_BASE_URL` 指向 chatlog HTTP 服务地址（例如 `http://127.0.0.1:5030`）。
+
+4. 初始化数据库（首次启动）:
+```bash
+python scripts/init_db.py
+```
+
+5. 启动服务:
 ```bash
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```

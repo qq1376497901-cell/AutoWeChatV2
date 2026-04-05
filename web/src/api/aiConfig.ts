@@ -5,8 +5,9 @@ import request from './index'
 export interface AIConfig {
   id: number
   name: string
-  provider: 'openai' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
+  provider: 'openai' | 'deepseek' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
   base_url: string
+  api_key: string
   model: string
   temperature: number
   max_tokens: number
@@ -22,7 +23,7 @@ export interface AIConfig {
 
 export interface AIConfigCreate {
   name: string
-  provider: 'openai' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
+  provider: 'openai' | 'deepseek' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
   base_url: string
   api_key: string
   model: string
@@ -46,6 +47,11 @@ export interface AITestRequest {
   base_url: string
   api_key: string
   model: string
+}
+
+export interface AIModelsRequest {
+  base_url: string
+  api_key: string
 }
 
 export interface AITestResult {
@@ -155,6 +161,11 @@ export async function testAIConnection(data: AITestRequest): Promise<AITestResul
   return request.post('/ai/configs/test', data) as Promise<AITestResult>
 }
 
+// 拉取模型列表（实时）
+export async function fetchAIModels(data: AIModelsRequest): Promise<{ items: string[] }> {
+  return request.post('/ai/configs/models', data) as Promise<{ items: string[] }>
+}
+
 // ============== 人格管理接口 ==============
 
 // 获取人格列表
@@ -203,10 +214,10 @@ export async function getAIUsageDistribution(): Promise<{ items: AIUsageDistribu
 
 export const AI_PROVIDERS = [
   { value: 'openai', label: 'OpenAI', defaultUrl: 'https://api.openai.com/v1', models: ['gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo'] },
+  { value: 'deepseek', label: 'DeepSeek', defaultUrl: 'https://api.deepseek.com', models: [] },
   { value: 'claude', label: 'Claude (Anthropic)', defaultUrl: 'https://api.anthropic.com', models: ['claude-3-opus', 'claude-3-sonnet', 'claude-3-haiku'] },
   { value: 'doubao', label: '豆包 (字节跳动)', defaultUrl: 'https://ark.cn-beijing.volces.com/api/v3', models: ['doubao-pro-32k', 'doubao-lite-32k'] },
   { value: 'qwen', label: '通义千问 (阿里云)', defaultUrl: 'https://dashscope.aliyuncs.com/api/v1', models: ['qwen-max', 'qwen-plus', 'qwen-turbo'] },
   { value: 'local', label: '本地模型', defaultUrl: 'http://localhost:11434/v1', models: [] },
   { value: 'custom', label: '自定义', defaultUrl: '', models: [] }
 ]
-

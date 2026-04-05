@@ -9,6 +9,7 @@ export interface RecommendationRequest {
 
 export interface RecommendationResponse {
   recommendations: string[]
+  recommendation_ids?: number[]
   model: string
   usage: {
     prompt_tokens: number
@@ -18,6 +19,43 @@ export interface RecommendationResponse {
 
 export interface AcceptRecommendationRequest {
   selected_index: number
+}
+
+export interface ArchiveBuildRequest {
+  talker_id: number
+  chunk_size?: number
+  max_chars?: number
+  force?: boolean
+}
+
+export interface ArchiveBuildResponse {
+  talker_id: number
+  processed_messages: number
+  chunks_created: number
+  memories_created: number
+  keywords_upserted: number
+  used_ai: boolean
+}
+
+export interface ArchiveMemoryResponse {
+  talker_id: number
+  period_type: string
+  period_start: string
+  period_end: string
+  source_chunk_count: number
+  memory: Record<string, any>
+}
+
+export interface ArchiveKeywordItem {
+  keyword: string
+  normalized_keyword: string
+  weight: number
+  last_seen_at?: string
+}
+
+export interface ArchiveKeywordListResponse {
+  talker_id: number
+  items: ArchiveKeywordItem[]
 }
 
 export interface ActiveSlot {
@@ -79,7 +117,7 @@ export interface FollowupRemindersResponse {
   items: FollowupReminder[]
 }
 
-// AI推荐相关
+// AI鎺ㄨ崘鐩稿叧
 export async function generateRecommendations(data: RecommendationRequest): Promise<RecommendationResponse> {
   return request.post('/ai/recommendations', data) as Promise<RecommendationResponse>
 }
@@ -88,7 +126,25 @@ export function acceptRecommendation(id: number, data: AcceptRecommendationReque
   return request.post(`/ai/recommendations/${id}/accept`, data)
 }
 
-// 聊天统计相关
+export async function rebuildArchive(data: ArchiveBuildRequest): Promise<ArchiveBuildResponse> {
+  return request.post('/ai/archive/rebuild', data) as Promise<ArchiveBuildResponse>
+}
+
+export async function incrementalArchive(data: ArchiveBuildRequest): Promise<ArchiveBuildResponse> {
+  return request.post('/ai/archive/incremental', data) as Promise<ArchiveBuildResponse>
+}
+
+export async function getArchiveMemory(talker_id: number): Promise<ArchiveMemoryResponse> {
+  return request.get(`/ai/archive/${talker_id}/memory`) as Promise<ArchiveMemoryResponse>
+}
+
+export async function getArchiveKeywords(talker_id: number, limit: number = 30): Promise<ArchiveKeywordListResponse> {
+  return request.get(`/ai/archive/${talker_id}/keywords`, {
+    params: { limit }
+  }) as Promise<ArchiveKeywordListResponse>
+}
+
+// 鑱婂ぉ缁熻鐩稿叧
 export async function getChatStats(contact_id: number, time_range: string = '7days'): Promise<ChatStats> {
   return request.get(`/ai/chat-stats/${contact_id}`, {
     params: { time_range }

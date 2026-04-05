@@ -10,6 +10,9 @@ from .ai_config import AIConfig
 from .ai_persona import AIPersona
 from .sync_record import SyncRecord
 from .system_config import SystemConfig
+from .chat_archive_chunk import ChatArchiveChunk
+from .chat_archive_memory import ChatArchiveMemory
+from .chat_archive_keyword import ChatArchiveKeyword
 
 __all__ = [
     "WechatUser",
@@ -25,4 +28,7 @@ __all__ = [
     "AIPersona",
     "SyncRecord",
     "SystemConfig",
+    "ChatArchiveChunk",
+    "ChatArchiveMemory",
+    "ChatArchiveKeyword",
 ]

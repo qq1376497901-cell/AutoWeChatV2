@@ -24,15 +24,16 @@
 - `custom_prompt?: string` 可选，自定义风格描述
 - `context_count?: int` 可选，默认 `10`
 
-#### 1.2 响应结构定义（当前）
+#### 1.2 响应结构定义（当前开发版）
 
 `RecommendationResponse`：
 
 - `recommendations: string[]` 推荐回复列表（默认 3 条）
-- `model: string` 当前固定返回 `mock-model`
-- `usage: { prompt_tokens, completion_tokens }` 当前为模拟值
+- `model: string` 本次调用的模型名（优先来自激活配置）
+- `usage: { prompt_tokens, completion_tokens }` 模型返回的 token 使用信息
+- `recommendation_ids?: number[]` 推荐记录 ID 列表（与 `recommendations` 一一对应）
 
-#### 1.3 业务处理流程（当前真实实现）
+#### 1.3 业务处理流程（开发实现）
 
 1. 路由层接收请求：`POST /api/v1/ai/recommendations`
 2. 校验联系人是否存在：
@@ -41,25 +42,35 @@
 3. 调用服务层：
    - `AIRecommendService.generate_recommendations(...)`
 4. 服务层处理：
-   - 先查询最近消息上下文 `_get_recent_messages(contact_id, context_count)`
-   - 查询语句按 `msg_time DESC` 限制条数，再反转成时间正序返回
-   - 根据 `style` 在预置模板中选 3 条推荐
-   - 若传入 `custom_prompt`，优先走自定义分支（返回自定义提示相关文案）
+   - 查询激活 AI 配置（`ai_configs.is_active = true`）
+   - 查询激活人格配置（`ai_personas.is_active = true`，可为空）
+   - 查询最近消息上下文 `_get_recent_messages(contact_id, context_count)`，并定位最新消息
+   - 构建 Prompt：
+     - system：角色约束 + 风格约束 + 人格规则
+     - user：最近上下文 + 自定义提示词（如有）
+   - 调用兼容 OpenAI 协议的 `/chat/completions`（带网络回退策略）
+   - 解析模型输出为 3 条推荐（JSON 优先，文本降级解析）
+   - 模型调用失败时降级为本地模板推荐，保证接口可用
+   - 将推荐结果写入 `ai_recommendations`
+   - 回写配置统计：`total_calls`、`total_tokens`
 5. 路由层组装响应：
-   - 返回 `recommendations + model + usage`
+   - 返回 `recommendations + model + usage + recommendation_ids`
 
-#### 1.4 关键业务规则（当前）
+#### 1.4 关键业务规则（开发实现）
 
 - 自定义提示词优先级高于 `style`
-- `context_count` 仅用于查询上下文条数（当前 mock 推荐不直接消费上下文文本）
+- `context_count` 会用于真实 Prompt 构建（默认 10，建议 5~20）
 - 未命中风格时回退到 `friendly`
-- 当前接口不写入 `ai_recommendations` 表（仅返回推荐结果）
+- 推荐结果会做后处理：去重、清洗、补齐到 3 条
+- 若无激活配置或模型不可用，会自动使用本地模板兜底
+- 每次生成都会尝试写入 `ai_recommendations`，便于后续采纳与统计
 
-#### 1.5 错误与边界（当前）
+#### 1.5 错误与边界（开发实现）
 
 - 联系人不存在：`404`
-- 其他未捕获异常：由 FastAPI 默认 500 处理
-- `style` 未做后端强枚举校验（由约定控制）
+- 消息上下文为空：返回业务错误（建议先同步会话消息）
+- 模型网络/鉴权错误：服务层内部记录并自动降级模板，不直接抛 500
+- `style` 未做后端强枚举校验（由约定控制，异常值回退 `friendly`）
 
 #### 1.6 请求/响应示例
 
@@ -78,39 +89,32 @@
 ```json
 {
   "recommendations": [
-    "好的呀，我马上看看！",
-    "没问题，放心交给我吧～",
-    "收到收到，这就帮您处理！"
+    "收到，我先确认一下细节，稍后给你明确答复。",
+    "好的，这件事我这边马上跟进，处理完第一时间同步你。",
+    "明白了，我先按你说的方向推进，有进展就回你。"
   ],
-  "model": "mock-model",
+  "recommendation_ids": [101, 102, 103],
+  "model": "deepseek-chat",
   "usage": {
-    "prompt_tokens": 500,
-    "completion_tokens": 150
+    "prompt_tokens": 468,
+    "completion_tokens": 132
   }
 }
 ```
 
-#### 1.7 生产化目标逻辑（参考拆分前设计思路）
+#### 1.7 后续增强建议
 
-当前代码中的 `RealAIRecommendService` 注释已经给出目标形态，建议按以下路径落地：
-
-1. 使用消息上下文构建 Prompt
-   - `system_prompt = 风格约束 + 业务身份`
-   - `user_prompt = 最近N条会话摘要 + 最新问题`
-2. 调用真实模型（兼容 OpenAI 协议）
-   - 使用 `ai_configs` 中激活配置（`base_url/api_key/model`）
-3. 解析模型输出为多条可选回复
-   - 约束返回条数、长度、语气
-4. 落库审计
-   - 保存到 `ai_recommendations` / `ai_recommendation_usages`
-5. 回写统计
-   - 更新推荐调用次数、采纳率、token 消耗
+1. 增加短时缓存（按 `contact_id + 最新消息ID + style + custom_prompt`）
+2. 增加推荐评分（语气匹配、长度、可执行性）
+3. 增加敏感词与风险表达过滤
+4. 增加“已采纳文本 -> 真正发送结果”的闭环统计
 
 #### 1.8 前端联动点
 
 - 前端调用：`web/src/api/ai.ts -> generateRecommendations(...)`
 - 展示组件：`web/src/components/AIRecommendCard.vue`
 - 交互：复制推荐文案后，回填到聊天输入框
+- 上下文增强：推荐服务会优先读取 `聊天压缩归档` 的相关片段与长期记忆（见 `docs/apis/聊天压缩归档接口.md`）
 
 ### 2. 记录推荐采纳
 
@@ -120,11 +124,20 @@
 
 #### 2.1 当前实现说明
 
-- 当前返回固定成功结构：
-  - `success`
-  - `recommendation_id`
-  - `selected_index`
-- 尚未写入数据库采纳记录（接口预留）
+1. 校验 `recommendation_id` 是否存在于 `ai_recommendations`
+2. 将目标推荐标记为已采纳：`is_accepted = true`
+3. 查询同一消息下的推荐列表，写入 `ai_recommendation_usages`：
+   - `message_id`
+   - `user_id`
+   - `selected_index`
+   - `recommendations(JSON)`
+   - `is_accepted = true`
+   - `accepted_at = now`
+4. 回写 `messages.is_recommended = true`
+5. 返回：
+   - `success`
+   - `recommendation_id`
+   - `selected_index`
 
 ### 3. 获取单聊统计
 

@@ -15,7 +15,10 @@ from app.models import (
     AIConfig,
     AIPersona,
     SyncRecord,
-    SystemConfig
+    SystemConfig,
+    ChatArchiveChunk,
+    ChatArchiveMemory,
+    ChatArchiveKeyword,
 )
 
 

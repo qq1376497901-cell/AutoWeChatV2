@@ -6,7 +6,13 @@
         AI 回复推荐
       </span>
       <div class="actions">
-        <el-button text @click="refreshRecommendations" :loading="loading">
+        <el-button text size="small" @click="runArchive" :loading="archiveLoading">
+          增量归档
+        </el-button>
+        <el-button text size="small" @click="openMemoryDialog" :loading="memoryLoading">
+          查看记忆
+        </el-button>
+        <el-button text size="small" @click="refreshRecommendations" :loading="loading">
           <el-icon><Refresh /></el-icon>
           换一批
         </el-button>
@@ -24,7 +30,7 @@
           <span class="rec-text">{{ rec }}</span>
         </div>
         <el-tooltip content="复制" placement="top">
-          <el-button text @click="copyRecommendation(rec)">
+          <el-button text @click="copyRecommendation(rec, index)">
             <el-icon><DocumentCopy /></el-icon>
           </el-button>
         </el-tooltip>
@@ -45,7 +51,6 @@
       </el-button>
     </div>
 
-    <!-- 自定义提示词对话框 -->
     <el-dialog v-model="showCustomPrompt" title="自定义回复风格" width="450px">
       <el-form label-width="80px">
         <el-form-item label="提示词">
@@ -62,6 +67,49 @@
         <el-button type="primary" @click="applyCustomPrompt">应用</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="showMemoryDialog" title="聊天归档记忆" width="680px">
+      <div v-loading="memoryLoading" class="memory-wrap">
+        <template v-if="memoryData">
+          <div class="memory-meta">
+            <span>归档区间：{{ formatDateTime(memoryData.period_start) }} - {{ formatDateTime(memoryData.period_end) }}</span>
+            <span>来源片段：{{ memoryData.source_chunk_count }} 个</span>
+          </div>
+
+          <div class="memory-section" v-if="memoryData.memory?.ongoing_topics?.length">
+            <div class="section-title">持续话题</div>
+            <el-tag v-for="topic in memoryData.memory.ongoing_topics" :key="topic" size="small" class="topic-tag">
+              {{ topic }}
+            </el-tag>
+          </div>
+
+          <div class="memory-section" v-if="memoryData.memory?.highlights?.length">
+            <div class="section-title">关键事件</div>
+            <div v-for="(item, idx) in memoryData.memory.highlights" :key="idx" class="highlight-item">
+              {{ idx + 1 }}. {{ item }}
+            </div>
+          </div>
+
+          <div class="memory-section" v-if="memoryKeywords.length">
+            <div class="section-title">关键词</div>
+            <el-tag
+              v-for="item in memoryKeywords"
+              :key="item.normalized_keyword"
+              type="info"
+              size="small"
+              class="topic-tag"
+            >
+              {{ item.keyword }} ({{ item.weight.toFixed(0) }})
+            </el-tag>
+          </div>
+        </template>
+
+        <el-empty v-else description="暂无归档记忆，请先点击“增量归档”" />
+      </div>
+      <template #footer>
+        <el-button @click="showMemoryDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -70,6 +118,7 @@ import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { MagicStick, Refresh, DocumentCopy } from '@element-plus/icons-vue'
 import * as aiApi from '@/api/ai'
+import type { ArchiveKeywordItem, ArchiveMemoryResponse } from '@/api/ai'
 
 const props = defineProps<{
   contactId: number
@@ -80,15 +129,23 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+const archiveLoading = ref(false)
+const memoryLoading = ref(false)
 const recommendations = ref<string[]>([])
+const recommendationIds = ref<number[]>([])
 const selectedStyle = ref<'formal' | 'friendly' | 'concise' | 'humorous'>('friendly')
 const showCustomPrompt = ref(false)
 const customPrompt = ref('')
 
-// 初始化时加载推荐
+const showMemoryDialog = ref(false)
+const memoryData = ref<ArchiveMemoryResponse | null>(null)
+const memoryKeywords = ref<ArchiveKeywordItem[]>([])
+
 watch(() => props.contactId, (newId) => {
   if (newId) {
-    loadRecommendations()
+    memoryData.value = null
+    memoryKeywords.value = []
+    void loadRecommendations()
   }
 }, { immediate: true })
 
@@ -103,12 +160,55 @@ async function loadRecommendations() {
       custom_prompt: customPrompt.value || undefined,
       context_count: 10
     })
-    recommendations.value = res.recommendations
+    recommendations.value = res.recommendations || []
+    recommendationIds.value = res.recommendation_ids || []
   } catch (error) {
     console.error('Generate recommendations error:', error)
     ElMessage.error('生成推荐失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function runArchive() {
+  if (!props.contactId) return
+
+  archiveLoading.value = true
+  try {
+    const res = await aiApi.incrementalArchive({
+      talker_id: props.contactId,
+      chunk_size: 100,
+      max_chars: 4000
+    })
+    ElMessage.success(`归档完成：新增 ${res.chunks_created} 个片段，关键词 ${res.keywords_upserted} 个`)
+    await loadRecommendations()
+  } catch (error: any) {
+    console.error('Run archive error:', error)
+    ElMessage.error(error?.response?.data?.detail || '归档失败')
+  } finally {
+    archiveLoading.value = false
+  }
+}
+
+async function openMemoryDialog() {
+  showMemoryDialog.value = true
+  if (!props.contactId) return
+
+  memoryLoading.value = true
+  try {
+    const [memoryRes, keywordRes] = await Promise.all([
+      aiApi.getArchiveMemory(props.contactId),
+      aiApi.getArchiveKeywords(props.contactId, 20)
+    ])
+    memoryData.value = memoryRes
+    memoryKeywords.value = keywordRes.items || []
+  } catch (error: any) {
+    console.error('Load memory error:', error)
+    memoryData.value = null
+    memoryKeywords.value = []
+    ElMessage.warning(error?.response?.data?.detail || '暂无归档记忆，请先归档')
+  } finally {
+    memoryLoading.value = false
   }
 }
 
@@ -119,18 +219,32 @@ async function refreshRecommendations() {
 
 function handleStyleChange() {
   customPrompt.value = ''
-  loadRecommendations()
+  void loadRecommendations()
 }
 
-function copyRecommendation(text: string) {
+function copyRecommendation(text: string, index: number) {
   navigator.clipboard.writeText(text)
     .then(() => {
       ElMessage.success('已复制到剪贴板')
       emit('select', text)
+      void reportRecommendationAccepted(index)
     })
     .catch(() => {
       ElMessage.error('复制失败')
     })
+}
+
+async function reportRecommendationAccepted(index: number) {
+  const recommendationId = recommendationIds.value[index]
+  if (!recommendationId) return
+
+  try {
+    await aiApi.acceptRecommendation(recommendationId, {
+      selected_index: index
+    })
+  } catch (error) {
+    console.error('Accept recommendation error:', error)
+  }
 }
 
 function showCustomPromptDialog() {
@@ -139,7 +253,14 @@ function showCustomPromptDialog() {
 
 function applyCustomPrompt() {
   showCustomPrompt.value = false
-  loadRecommendations()
+  void loadRecommendations()
+}
+
+function formatDateTime(dateStr?: string) {
+  if (!dateStr) return '-'
+  const date = new Date(dateStr)
+  if (Number.isNaN(date.getTime())) return dateStr
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 </script>
 
@@ -160,6 +281,12 @@ function applyCustomPrompt() {
   align-items: center;
   margin-bottom: 10px;
   flex-shrink: 0;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .title {
@@ -251,5 +378,41 @@ function applyCustomPrompt() {
 .small-empty :deep(.el-empty__description p) {
   font-size: 12px;
   color: #909399;
+}
+
+.memory-wrap {
+  min-height: 220px;
+}
+
+.memory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: #606266;
+  margin-bottom: 12px;
+}
+
+.memory-section {
+  margin-bottom: 12px;
+}
+
+.section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 8px;
+}
+
+.topic-tag {
+  margin-right: 6px;
+  margin-bottom: 6px;
+}
+
+.highlight-item {
+  font-size: 12px;
+  color: #606266;
+  line-height: 1.6;
+  margin-bottom: 4px;
 }
 </style>

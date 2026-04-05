@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     :model-value="visible"
-    :title="isEdit ? '编辑AI配置' : '添加AI配置'"
+    :title="isEdit ? '编辑 AI 配置' : '新增 AI 配置'"
     width="600px"
     @close="handleClose"
     destroy-on-close
@@ -10,19 +10,17 @@
       ref="formRef"
       :model="form"
       :rules="rules"
-      label-width="100px"
+      label-width="110px"
       @submit.prevent
     >
-      <!-- 配置名称 -->
       <el-form-item label="配置名称" prop="name">
-        <el-input v-model="form.name" placeholder="如: 豆包大模型" />
+        <el-input v-model="form.name" placeholder="如：DeepSeek 主配置" />
       </el-form-item>
 
-      <!-- 服务商 -->
       <el-form-item label="服务商" prop="provider">
         <el-select
           v-model="form.provider"
-          placeholder="选择服务商"
+          placeholder="请选择服务商"
           @change="handleProviderChange"
           style="width: 100%"
         >
@@ -35,19 +33,17 @@
         </el-select>
       </el-form-item>
 
-      <!-- API Base URL -->
-      <el-form-item label="API地址" prop="base_url">
+      <el-form-item label="API 地址" prop="base_url">
         <el-input v-model="form.base_url" placeholder="https://api.openai.com/v1">
           <template #prepend>URL</template>
         </el-input>
       </el-form-item>
 
-      <!-- API Key -->
       <el-form-item label="API Key" prop="api_key">
         <el-input
           v-model="form.api_key"
           :type="showApiKey ? 'text' : 'password'"
-          placeholder="输入API密钥"
+          placeholder="请输入 API Key"
         >
           <template #append>
             <el-button @click="showApiKey = !showApiKey">
@@ -58,21 +54,39 @@
             </el-button>
           </template>
         </el-input>
-        <div class="form-tip">密钥将加密存储，不会明文显示</div>
+        <div class="form-tip">测试阶段支持明文回填展示。</div>
       </el-form-item>
 
-      <!-- 模型 -->
       <el-form-item label="模型" prop="model">
-        <el-autocomplete
-          v-model="form.model"
-          :fetch-suggestions="queryModels"
-          placeholder="选择或输入模型名称"
-          style="width: 100%"
-          clearable
-        />
+        <div class="model-row">
+          <el-select
+            v-model="form.model"
+            placeholder="请选择模型"
+            style="width: 100%"
+            clearable
+            filterable
+            :loading="isDeepSeek && modelLoading"
+          >
+            <el-option
+              v-for="model in modelOptions"
+              :key="model"
+              :label="model"
+              :value="model"
+            />
+          </el-select>
+          <el-button
+            v-if="isDeepSeek"
+            @click="refreshModels"
+            :loading="modelLoading"
+          >
+            拉取模型
+          </el-button>
+        </div>
+        <div v-if="isDeepSeek" class="form-tip">
+          DeepSeek 会通过官方模型接口实时拉取，填写 API Key 后可直接获取。
+        </div>
       </el-form-item>
 
-      <!-- 高级配置 -->
       <el-divider>
         <el-button text @click="showAdvanced = !showAdvanced">
           高级配置
@@ -90,10 +104,10 @@
             show-input
             :show-input-controls="false"
           />
-          <div class="form-tip">值越高回复越随机，越低越确定。推荐 0.7</div>
+          <div class="form-tip">值越高越随机，推荐 0.7。</div>
         </el-form-item>
 
-        <el-form-item label="最大Token">
+        <el-form-item label="最大 Token">
           <el-input-number
             v-model="form.max_tokens"
             :min="100"
@@ -111,12 +125,11 @@
             :step="10"
             style="width: 100%"
           >
-            <template #append>秒</template>
+            <template #append>s</template>
           </el-input-number>
         </el-form-item>
       </template>
 
-      <!-- 测试连接 -->
       <el-form-item>
         <el-button
           @click="handleTest"
@@ -148,7 +161,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { View, Hide, ArrowDown, ArrowRight, CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -165,18 +178,35 @@ const emit = defineEmits<{
   (e: 'saved'): void
 }>()
 
+type AIForm = {
+  name: string
+  provider: aiConfigApi.AIConfig['provider']
+  base_url: string
+  api_key: string
+  model: string
+  temperature: number
+  max_tokens: number
+  timeout: number
+}
+
 const formRef = ref<FormInstance>()
 const saving = ref(false)
 const testing = ref(false)
 const showApiKey = ref(false)
 const showAdvanced = ref(false)
 const testResult = ref<aiConfigApi.AITestResult | null>(null)
+const originalApiKey = ref('')
+const modelLoading = ref(false)
+const remoteModels = ref<string[]>([])
+const lastModelsFetchKey = ref('')
+let modelsDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const isEdit = computed(() => !!props.config?.id)
+const isDeepSeek = computed(() => form.value.provider === 'deepseek')
 
-const defaultForm = {
+const defaultForm: AIForm = {
   name: '',
-  provider: 'doubao' as const,
+  provider: 'doubao',
   base_url: 'https://ark.cn-beijing.volces.com/api/v3',
   api_key: '',
   model: '',
@@ -185,74 +215,136 @@ const defaultForm = {
   timeout: 30
 }
 
-const form = ref({ ...defaultForm })
+const form = ref<AIForm>({ ...defaultForm })
+
+const modelOptions = computed(() => {
+  const provider = AI_PROVIDERS.find(p => p.value === form.value.provider)
+  const options = isDeepSeek.value ? remoteModels.value : (provider?.models || [])
+
+  if (form.value.model && !options.includes(form.value.model)) {
+    return [form.value.model, ...options]
+  }
+
+  return options
+})
 
 const rules: FormRules = {
   name: [
     { required: true, message: '请输入配置名称', trigger: 'blur' },
-    { min: 2, max: 50, message: '长度在 2 到 50 个字符', trigger: 'blur' }
+    { min: 2, max: 50, message: '长度应为 2-50 个字符', trigger: 'blur' }
   ],
   provider: [
     { required: true, message: '请选择服务商', trigger: 'change' }
   ],
   base_url: [
-    { required: true, message: '请输入API地址', trigger: 'blur' }
+    { required: true, message: '请输入 API 地址', trigger: 'blur' }
   ],
   api_key: [
-    { required: true, message: '请输入API Key', trigger: 'blur' }
+    { required: true, message: '请输入 API Key', trigger: 'blur' }
   ],
   model: [
-    { required: true, message: '请选择或输入模型名称', trigger: 'blur' }
+    { required: true, message: '请选择模型', trigger: 'change' }
   ]
 }
 
-// 监听config变化，填充表单
-watch(() => props.config, (newConfig) => {
-  if (newConfig) {
+function fillFormFromConfig(config?: aiConfigApi.AIConfig | null) {
+  if (config) {
     form.value = {
-      name: newConfig.name,
-      provider: newConfig.provider,
-      base_url: newConfig.base_url,
-      api_key: '', // API Key不回显
-      model: newConfig.model,
-      temperature: newConfig.temperature,
-      max_tokens: newConfig.max_tokens,
-      timeout: newConfig.timeout
+      name: config.name,
+      provider: config.provider,
+      base_url: config.base_url,
+      api_key: config.api_key || '',
+      model: config.model,
+      temperature: config.temperature,
+      max_tokens: config.max_tokens,
+      timeout: config.timeout
     }
+    originalApiKey.value = config.api_key || ''
   } else {
     form.value = { ...defaultForm }
+    originalApiKey.value = ''
   }
-  testResult.value = null
-}, { immediate: true })
 
-// 服务商变化时自动填充默认URL
+  remoteModels.value = []
+  lastModelsFetchKey.value = ''
+  showApiKey.value = false
+  testResult.value = null
+
+  if (config?.provider === 'deepseek' && config.base_url && config.api_key) {
+    loadRemoteModels(true)
+  }
+}
+
+watch(
+  [() => props.visible, () => props.config],
+  ([visible, config]) => {
+    if (!visible) return
+    fillFormFromConfig(config)
+  },
+  { immediate: true }
+)
+
 function handleProviderChange(provider: string) {
   const found = AI_PROVIDERS.find(p => p.value === provider)
-  if (found) {
-    form.value.base_url = found.defaultUrl
-    if (found.models.length > 0 && !form.value.model) {
-      form.value.model = found.models[0]
+  if (!found) return
+
+  form.value.base_url = found.defaultUrl
+  remoteModels.value = []
+  lastModelsFetchKey.value = ''
+
+  if (provider === 'deepseek') {
+    form.value.model = ''
+    return
+  }
+
+  if (found.models.length > 0 && !form.value.model) {
+    form.value.model = found.models[0]
+  }
+}
+
+function getModelsFetchKey(): string {
+  return `${form.value.provider}|${form.value.base_url}|${form.value.api_key}`
+}
+
+async function loadRemoteModels(silent: boolean = false, force: boolean = false) {
+  if (!isDeepSeek.value) return
+  if (!form.value.base_url || !form.value.api_key) return
+
+  const key = getModelsFetchKey()
+  if (!force && key === lastModelsFetchKey.value && remoteModels.value.length > 0) {
+    return
+  }
+
+  modelLoading.value = true
+  try {
+    const res = await aiConfigApi.fetchAIModels({
+      base_url: form.value.base_url,
+      api_key: form.value.api_key
+    })
+
+    remoteModels.value = res.items || []
+    lastModelsFetchKey.value = key
+
+    if (!form.value.model && remoteModels.value.length > 0) {
+      form.value.model = remoteModels.value[0]
     }
+  } catch (error: any) {
+    remoteModels.value = []
+    if (!silent) {
+      ElMessage.error(error.response?.data?.detail || '获取模型列表失败')
+    }
+  } finally {
+    modelLoading.value = false
   }
 }
 
-// 模型搜索建议
-function queryModels(queryString: string, cb: (results: { value: string }[]) => void) {
-  const provider = AI_PROVIDERS.find(p => p.value === form.value.provider)
-  if (provider && provider.models.length > 0) {
-    const results = provider.models
-      .filter(m => !queryString || m.toLowerCase().includes(queryString.toLowerCase()))
-      .map(m => ({ value: m }))
-    cb(results)
-  } else {
-    cb([])
-  }
+async function refreshModels() {
+  await loadRemoteModels(false, true)
 }
 
-// 测试连接
 async function handleTest() {
   if (!form.value.base_url || !form.value.api_key || !form.value.model) {
-    ElMessage.warning('请先填写API地址、API Key和模型')
+    ElMessage.warning('请先填写 API 地址、API Key 和模型')
     return
   }
 
@@ -260,22 +352,11 @@ async function handleTest() {
   testResult.value = null
 
   try {
-    if (props.config?.id) {
-      // 已保存的配置，使用ID测试
-      // 如果修改了api_key，需要用新的测试
-      testResult.value = await aiConfigApi.testAIConnection({
-        base_url: form.value.base_url,
-        api_key: form.value.api_key,
-        model: form.value.model
-      })
-    } else {
-      // 新配置，直接测试
-      testResult.value = await aiConfigApi.testAIConnection({
-        base_url: form.value.base_url,
-        api_key: form.value.api_key,
-        model: form.value.model
-      })
-    }
+    testResult.value = await aiConfigApi.testAIConnection({
+      base_url: form.value.base_url,
+      api_key: form.value.api_key,
+      model: form.value.model
+    })
   } catch (error: any) {
     testResult.value = {
       success: false,
@@ -286,7 +367,6 @@ async function handleTest() {
   }
 }
 
-// 保存
 async function handleSave() {
   const valid = await formRef.value?.validate().catch(() => false)
   if (!valid) return
@@ -294,14 +374,17 @@ async function handleSave() {
   saving.value = true
   try {
     if (isEdit.value && props.config?.id) {
-      // 编辑
-      await aiConfigApi.updateAIConfig(props.config.id, form.value)
+      const payload: aiConfigApi.AIConfigUpdate = { ...form.value }
+      if (form.value.api_key === originalApiKey.value) {
+        delete payload.api_key
+      }
+      await aiConfigApi.updateAIConfig(props.config.id, payload)
       ElMessage.success('保存成功')
     } else {
-      // 新建并激活
       await aiConfigApi.createAIConfig(form.value)
       ElMessage.success('创建成功')
     }
+
     emit('saved')
     handleClose()
   } catch (error: any) {
@@ -312,14 +395,48 @@ async function handleSave() {
 }
 
 function handleClose() {
+  if (modelsDebounceTimer) {
+    clearTimeout(modelsDebounceTimer)
+    modelsDebounceTimer = null
+  }
+
   emit('update:visible', false)
   formRef.value?.resetFields()
   form.value = { ...defaultForm }
+  originalApiKey.value = ''
+  showApiKey.value = false
   testResult.value = null
 }
+
+watch(
+  [() => form.value.provider, () => form.value.base_url, () => form.value.api_key],
+  ([provider, baseUrl, apiKey]) => {
+    if (modelsDebounceTimer) {
+      clearTimeout(modelsDebounceTimer)
+      modelsDebounceTimer = null
+    }
+
+    if (provider !== 'deepseek') return
+
+    remoteModels.value = []
+    lastModelsFetchKey.value = ''
+
+    if (baseUrl && apiKey) {
+      modelsDebounceTimer = setTimeout(() => {
+        loadRemoteModels(true, true)
+      }, 500)
+    }
+  }
+)
 </script>
 
 <style scoped>
+.model-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
 .form-tip {
   font-size: 12px;
   color: #909399;

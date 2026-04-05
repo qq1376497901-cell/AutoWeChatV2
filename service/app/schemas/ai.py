@@ -18,6 +18,7 @@ class RecommendationResponse(BaseModel):
     recommendations: List[str]
     model: str
     usage: Dict[str, int]
+    recommendation_ids: Optional[List[int]] = None
 
 
 class AcceptRecommendationRequest(BaseModel):

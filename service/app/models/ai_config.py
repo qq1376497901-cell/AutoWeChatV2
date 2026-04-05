@@ -6,6 +6,7 @@ import enum
 
 class AIProvider(str, enum.Enum):
     OPENAI = "openai"
+    DEEPSEEK = "deepseek"
     CLAUDE = "claude"
     DOUBAO = "doubao"
     QWEN = "qwen"

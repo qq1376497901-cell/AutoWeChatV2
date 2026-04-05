@@ -28,6 +28,14 @@ export interface SessionListParams {
   keyword?: string
 }
 
+export interface IncrementalSyncResponse {
+  sessions_updated: number
+  messages_synced: number
+  has_new_messages: boolean
+  updated_session_ids?: number[]
+  updated_user_names?: string[]
+}
+
 /**
  * 获取会话列表
  */
@@ -45,10 +53,6 @@ export async function syncSessions(): Promise<SessionSyncResponse> {
 /**
  * 增量同步会话和消息
  */
-export async function incrementalSyncSessions(): Promise<{
-  sessions_updated: number
-  messages_synced: number
-  has_new_messages: boolean
-}> {
+export async function incrementalSyncSessions(): Promise<IncrementalSyncResponse> {
   return request.post('/sessions/incremental-sync')
 }

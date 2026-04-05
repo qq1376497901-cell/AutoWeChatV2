@@ -3,12 +3,7 @@
     <el-container class="main-container">
       <el-header class="header">
         <div class="logo">AutoWeChat</div>
-        <el-menu
-          :default-active="activeMenu"
-          mode="horizontal"
-          :ellipsis="false"
-          @select="handleMenuSelect"
-        >
+        <el-menu :default-active="activeMenu" mode="horizontal" :ellipsis="false" @select="handleMenuSelect">
           <el-menu-item index="/conversations">会话</el-menu-item>
           <el-menu-item index="/contacts">联系人</el-menu-item>
           <el-menu-item index="/chatrooms">群聊</el-menu-item>
@@ -26,104 +21,124 @@
               @keyup.enter="loadSessions"
             />
           </div>
+
           <div class="action-bar">
             <el-button size="small" type="primary" @click="doSync" :loading="syncLoading">
               <el-icon><Refresh /></el-icon>
               同步
             </el-button>
+
             <div class="auto-refresh">
               <el-switch
                 v-model="autoRefresh"
                 size="small"
-                active-text="自动刷新"
+                active-text="自动"
                 @change="handleAutoRefreshChange"
               />
               <el-select
                 v-model="refreshInterval"
                 size="small"
-                style="width: 90px; margin-left: 8px;"
+                style="width: 90px; margin-left: 8px"
                 :disabled="!autoRefresh"
               >
-                <el-option label="10秒" :value="10" />
-                <el-option label="30秒" :value="30" />
-                <el-option label="1分钟" :value="60" />
-                <el-option label="5分钟" :value="300" />
+                <el-option label="10s" :value="10" />
+                <el-option label="30s" :value="30" />
+                <el-option label="1m" :value="60" />
+                <el-option label="5m" :value="300" />
               </el-select>
             </div>
           </div>
+
           <div class="conversation-list" v-loading="loading">
             <div
               v-for="item in filteredConversations"
               :key="item.id"
               class="conversation-item"
-              :class="{ active: selectedContact?.id === item.id }"
+              :class="{
+                active: selectedContact?.id === item.id,
+                'chatroom-item': isGroupSession(item),
+                'official-item': isOfficialAccountSession(item),
+                'person-item': isPersonSession(item)
+              }"
               @click="selectConversation(item)"
             >
               <div class="avatar">
-                <el-avatar :size="40">
-                  {{ (item.remark || item.nick_name || '?').charAt(0) }}
-                </el-avatar>
-                <span v-if="item.is_starred" class="star-badge">⭐</span>
+                <el-avatar :size="40">{{ (item.remark || item.nick_name || '?').charAt(0) }}</el-avatar>
+                <span v-if="item.is_starred" class="star-badge">*</span>
+                <span v-if="isGroupSession(item)" class="group-badge">群</span>
+                <span v-else-if="isOfficialAccountSession(item)" class="official-badge">公</span>
               </div>
+
               <div class="info">
                 <div class="name-row">
                   <span class="name">
-                    {{ item.remark || item.nick_name || '未知' }}
-                    <el-tag v-if="item.level" :type="getLevelType(item.level)" size="small">
-                      {{ item.level }}
-                    </el-tag>
+                    {{ item.remark || item.nick_name || 'Unknown' }}
+                    <el-tag v-if="isGroupSession(item)" size="small" type="success" effect="plain">群组</el-tag>
+                    <el-tag v-else-if="isOfficialAccountSession(item)" size="small" type="warning" effect="plain">公众号</el-tag>
+                    <el-tag v-if="item.level" :type="getLevelType(item.level)" size="small">{{ item.level }}</el-tag>
                   </span>
                   <span v-if="item.unread_count > 0" class="unread-badge">{{ item.unread_count }}</span>
                 </div>
+
                 <div class="preview">{{ item.last_msg_content || '' }}</div>
                 <div class="time">{{ formatTime(item.last_msg_time) }}</div>
+
                 <div class="ai-indicators">
-                  <span
-                    v-if="getSessionAIStatus(item.id)?.has_ai_recommendation"
-                    class="ai-recommend-tag"
-                  >
+                  <span v-if="getSessionAIStatus(item.id)?.has_ai_recommendation" class="ai-recommend-tag">
                     <el-icon><MagicStick /></el-icon>
-                    有AI推荐
+                    AI
                   </span>
-                  <span
-                    v-else-if="formatStatLabel(getSessionAIStatus(item.id)?.chat_stats)"
-                    class="chat-stat-tag"
-                  >
+                  <span v-else-if="formatStatLabel(getSessionAIStatus(item.id)?.chat_stats)" class="chat-stat-tag">
                     <el-icon><TrendCharts /></el-icon>
                     {{ formatStatLabel(getSessionAIStatus(item.id)?.chat_stats) }}
                   </span>
                 </div>
               </div>
             </div>
+
             <el-empty v-if="filteredConversations.length === 0 && !loading" description="暂无会话" />
           </div>
         </el-aside>
 
         <el-main class="main">
           <div v-if="!selectedContact" class="empty-state">
-            <el-empty description="选择一个对话开始聊天">
+            <el-empty description="请选择一个会话">
               <template #image>
                 <el-icon :size="80" color="#C0C4CC"><ChatDotRound /></el-icon>
               </template>
             </el-empty>
           </div>
-          <ChatPanel v-else :contact="selectedContact" @update:contact="handleContactUpdate" />
+
+          <div v-else-if="selectedContact.user_type === 'chatroom'" class="empty-state">
+            <el-empty description="暂不支持群组聊天内容查看">
+              <template #image>
+                <el-icon :size="80" color="#C0C4CC"><ChatDotRound /></el-icon>
+              </template>
+            </el-empty>
+          </div>
+
+          <ChatPanel
+            v-else
+            :key="chatPanelKey"
+            :contact="selectedContact"
+            @update:contact="handleContactUpdate"
+          />
         </el-main>
       </el-container>
-      <!-- 整体统计面板 -->
+
       <div v-if="overviewStats" class="overview-stats-panel">
         <div class="stats-title">
           <el-icon><TrendCharts /></el-icon>
-          整体统计
+          概览
         </div>
         <div class="stats-grid">
           <div class="stat-item">
             <span class="stat-value">{{ overviewStats.today_conversations }}</span>
-            <span class="stat-label">今日对话</span>
+            <span class="stat-label">今日</span>
           </div>
           <div class="stat-item">
             <span class="stat-value">{{ overviewStats.ai_recommendations_used }}</span>
-            <span class="stat-label">AI推荐</span>
+            <span class="stat-label">AI使用</span>
           </div>
           <div class="stat-item">
             <span class="stat-value">{{ overviewStats.pending_followups }}</span>
@@ -136,15 +151,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Refresh, ChatDotRound, MagicStick, TrendCharts } from '@element-plus/icons-vue'
-import * as sessionApi from '@/api/session'
-import * as aiApi from '@/api/ai'
-import type { Session } from '@/api/session'
-import type { SessionAIStatus, OverviewStats } from '@/api/ai'
+import { ChatDotRound, MagicStick, Refresh, TrendCharts } from '@element-plus/icons-vue'
 import ChatPanel from '@/components/ChatPanel.vue'
+import * as aiApi from '@/api/ai'
+import * as sessionApi from '@/api/session'
+import type { OverviewStats, SessionAIStatus } from '@/api/ai'
+import type { Session } from '@/api/session'
 
 const router = useRouter()
 const route = useRoute()
@@ -154,21 +169,18 @@ const syncLoading = ref(false)
 const searchKeyword = ref('')
 const conversations = ref<Session[]>([])
 const selectedContact = ref<Session | null>(null)
+const chatPanelKey = ref(0)
 const aiStatusMap = ref<Map<number, SessionAIStatus>>(new Map())
 const overviewStats = ref<OverviewStats | null>(null)
 
-// 自动刷新
 const autoRefresh = ref(false)
-const refreshInterval = ref(60) // 默认1分钟
+const refreshInterval = ref(60)
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 const activeMenu = computed(() => route.path)
 
-// 过滤会话列表
 const filteredConversations = computed(() => {
-  if (!searchKeyword.value) {
-    return conversations.value
-  }
+  if (!searchKeyword.value) return conversations.value
   const keyword = searchKeyword.value.toLowerCase()
   return conversations.value.filter(c =>
     (c.nick_name?.toLowerCase().includes(keyword)) ||
@@ -183,14 +195,28 @@ function handleMenuSelect(index: string) {
 
 function selectConversation(item: Session) {
   selectedContact.value = item
-  // 不再跳转路由，直接在右侧显示聊天
 }
 
 function handleContactUpdate(contact: Session) {
-  // 更新列表中的联系人信息
   const index = conversations.value.findIndex(c => c.id === contact.id)
   if (index !== -1) {
     conversations.value[index] = contact
+    if (selectedContact.value?.id === contact.id) {
+      selectedContact.value = conversations.value[index]
+    }
+  }
+}
+
+function syncSelectedContactFromList() {
+  if (!selectedContact.value) return
+  const latest = conversations.value.find(c => c.id === selectedContact.value?.id)
+  selectedContact.value = latest || null
+}
+
+function refreshSelectedPanelIfNeeded(updatedSessionIds?: number[]) {
+  if (!selectedContact.value || !updatedSessionIds?.length) return
+  if (updatedSessionIds.includes(selectedContact.value.id)) {
+    chatPanelKey.value += 1
   }
 }
 
@@ -212,23 +238,35 @@ function formatTime(dateStr?: string): string {
 
 function getLevelType(level: string): string {
   const map: Record<string, string> = {
-    'A': 'danger',
-    'B': 'warning',
-    'C': 'success',
-    'D': 'info'
+    A: 'danger',
+    B: 'warning',
+    C: 'success',
+    D: 'info'
   }
   return map[level] || 'info'
 }
 
+function isGroupSession(item: Session): boolean {
+  return item.user_type === 'chatroom' || item.user_name?.endsWith('@chatroom') === true
+}
+
+function isOfficialAccountSession(item: Session): boolean {
+  if (isGroupSession(item)) return false
+  if (!item.user_name) return false
+  return !item.user_name.startsWith('wxid_')
+}
+
+function isPersonSession(item: Session): boolean {
+  if (isGroupSession(item) || isOfficialAccountSession(item)) return false
+  if (item.user_type === 'contact') return true
+  return item.user_name?.startsWith('wxid_') === true
+}
+
 function formatStatLabel(stats?: any): string {
   if (!stats) return ''
-  if (stats.today_count > 0) {
-    return `今天聊${stats.today_count}次`
-  } else if (stats.yesterday_count > 0) {
-    return `昨天聊${stats.yesterday_count}次`
-  } else if (stats.last_7days_count > 0) {
-    return `近7天${stats.last_7days_count}次`
-  }
+  if (stats.today_count > 0) return `今日 ${stats.today_count}`
+  if (stats.yesterday_count > 0) return `昨日 ${stats.yesterday_count}`
+  if (stats.last_7days_count > 0) return `近7天 ${stats.last_7days_count}`
   return ''
 }
 
@@ -240,9 +278,7 @@ async function loadSessionAIStatus() {
   try {
     const res = await aiApi.getSessionAIStatus(searchKeyword.value)
     const map = new Map<number, SessionAIStatus>()
-    res.items.forEach(item => {
-      map.set(item.session_id, item)
-    })
+    res.items.forEach(item => map.set(item.session_id, item))
     aiStatusMap.value = map
   } catch (error) {
     console.error('Load session AI status error:', error)
@@ -251,8 +287,7 @@ async function loadSessionAIStatus() {
 
 async function loadOverviewStats() {
   try {
-    const res = await aiApi.getOverviewStats()
-    overviewStats.value = res
+    overviewStats.value = await aiApi.getOverviewStats()
   } catch (error) {
     console.error('Load overview stats error:', error)
   }
@@ -262,10 +297,9 @@ async function loadSessions() {
   loading.value = true
   try {
     const res = await sessionApi.getSessions()
-    if (res.items) {
-      conversations.value = res.items
-    }
-    // 同时加载AI状态和概览统计
+    conversations.value = res.items || []
+    syncSelectedContactFromList()
+
     await Promise.all([
       loadSessionAIStatus(),
       loadOverviewStats()
@@ -278,12 +312,24 @@ async function loadSessions() {
   }
 }
 
+async function performIncrementalSync(showToast: boolean) {
+  const res = await sessionApi.incrementalSyncSessions()
+
+  if (res.has_new_messages) {
+    await loadSessions()
+    refreshSelectedPanelIfNeeded(res.updated_session_ids)
+    if (showToast) {
+      ElMessage.success(`同步完成，更新 ${res.sessions_updated} 个会话，补拉 ${res.messages_synced} 条最近1小时消息`)
+    }
+  } else if (showToast) {
+    ElMessage.success('同步完成，暂无会话最新消息变化')
+  }
+}
+
 async function doSync() {
   syncLoading.value = true
   try {
-    const res = await sessionApi.syncSessions()
-    ElMessage.success(`同步成功，共 ${res.synced_count} 个会话`)
-    await loadSessions()
+    await performIncrementalSync(true)
   } catch (error: any) {
     console.error('Sync sessions error:', error)
     ElMessage.error(error.response?.data?.detail || '同步会话失败')
@@ -292,14 +338,9 @@ async function doSync() {
   }
 }
 
-// 增量同步（用于自动刷新）
 async function doIncrementalSync() {
   try {
-    const res = await sessionApi.incrementalSyncSessions()
-    if (res.has_new_messages) {
-      console.log(`增量同步: 更新${res.sessions_updated}个会话, 同步${res.messages_synced}条消息`)
-      await loadSessions()
-    }
+    await performIncrementalSync(false)
   } catch (error: any) {
     console.error('Incremental sync error:', error)
   }
@@ -314,11 +355,11 @@ function handleAutoRefreshChange(enabled: boolean) {
 }
 
 function startAutoRefresh() {
-  stopAutoRefresh() // 先清除旧的定时器
+  stopAutoRefresh()
   refreshTimer = setInterval(() => {
-    doIncrementalSync()  // 使用增量同步
+    void doIncrementalSync()
   }, refreshInterval.value * 1000)
-  ElMessage.success(`已开启自动刷新，每 ${refreshInterval.value} 秒同步一次`)
+  ElMessage.success(`已开启自动刷新：${refreshInterval.value}秒`)
 }
 
 function stopAutoRefresh() {
@@ -328,15 +369,14 @@ function stopAutoRefresh() {
   }
 }
 
-// 监听刷新频率变化
-watch(refreshInterval, (newVal) => {
+watch(refreshInterval, () => {
   if (autoRefresh.value) {
     startAutoRefresh()
   }
 })
 
 onMounted(() => {
-  loadSessions()
+  void loadSessions()
 })
 
 onUnmounted(() => {
@@ -364,7 +404,7 @@ onUnmounted(() => {
 
 .logo {
   font-size: 20px;
-  font-weight: bold;
+  font-weight: 700;
   margin-right: 40px;
 }
 
@@ -388,7 +428,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -410,6 +449,33 @@ onUnmounted(() => {
   transition: background 0.2s;
 }
 
+.conversation-item.chatroom-item {
+  border-left: 3px solid #67c23a;
+  padding-left: 9px;
+}
+
+.conversation-item.chatroom-item:not(.active) {
+  background: #f6ffed;
+}
+
+.conversation-item.official-item {
+  border-left: 3px solid #e6a23c;
+  padding-left: 9px;
+}
+
+.conversation-item.official-item:not(.active) {
+  background: #fffbf0;
+}
+
+.conversation-item.person-item {
+  border-left: 3px solid #409eff;
+  padding-left: 9px;
+}
+
+.conversation-item.person-item:not(.active) {
+  background: #eef5ff;
+}
+
 .conversation-item:hover {
   background: #ecf5ff;
 }
@@ -421,7 +487,7 @@ onUnmounted(() => {
 
 .conversation-item.active .preview,
 .conversation-item.active .time {
-  color: rgba(255, 255, 255, 0.8);
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .avatar {
@@ -435,6 +501,36 @@ onUnmounted(() => {
   top: -4px;
   right: -4px;
   font-size: 12px;
+}
+
+.group-badge {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: #67c23a;
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  font-weight: 600;
+}
+
+.official-badge {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: #e6a23c;
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  font-weight: 600;
 }
 
 .info {
@@ -499,28 +595,12 @@ onUnmounted(() => {
   font-weight: 500;
 }
 
-.ai-recommend-tag .el-icon {
-  font-size: 12px;
-}
-
 .chat-stat-tag {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   font-size: 11px;
   color: #909399;
-}
-
-.chat-stat-tag .el-icon {
-  font-size: 12px;
-}
-
-.conversation-item.active .ai-recommend-tag {
-  color: #f0d99c;
-}
-
-.conversation-item.active .chat-stat-tag {
-  color: rgba(255, 255, 255, 0.7);
 }
 
 .main {

@@ -149,6 +149,7 @@ const activeConfig = computed(() => configs.value.find(c => c.is_active))
 
 const providerLabels: Record<string, string> = {
   openai: 'OpenAI',
+  deepseek: 'DeepSeek',
   claude: 'Claude',
   doubao: '豆包',
   qwen: '通义千问',
@@ -236,7 +237,8 @@ function openAddDialog() {
 }
 
 function openEditDialog(config: aiConfigApi.AIConfig) {
-  editingConfig.value = config
+  // 传副本，避免多次编辑同一对象时引用不变导致子组件监听不触发
+  editingConfig.value = { ...config }
   showConfigDialog.value = true
 }
 
