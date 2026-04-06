@@ -21,21 +21,28 @@
 
     <div class="recommendation-list" v-loading="loading">
       <div
-        v-for="(rec, index) in recommendations"
+        v-for="(rec, index) in displayCandidates"
         :key="index"
         class="recommendation-item"
       >
         <div class="rec-content">
           <span class="rec-number">{{ index + 1 }}.</span>
-          <span class="rec-text">{{ rec }}</span>
+          <div class="rec-main">
+            <span class="rec-text">{{ rec.text }}</span>
+            <div class="rec-meta" v-if="rec.style_score !== undefined || rec.sendability_score !== undefined || rec.risk_level">
+              <span v-if="rec.style_score !== undefined">风格 {{ formatScore(rec.style_score) }}</span>
+              <span v-if="rec.sendability_score !== undefined">可发 {{ formatScore(rec.sendability_score) }}</span>
+              <span v-if="rec.risk_level">风险 {{ rec.risk_level }}</span>
+            </div>
+          </div>
         </div>
         <el-tooltip content="复制" placement="top">
-          <el-button text @click="copyRecommendation(rec, index)">
+          <el-button text @click="copyRecommendation(rec.text, index)">
             <el-icon><DocumentCopy /></el-icon>
           </el-button>
         </el-tooltip>
       </div>
-      <el-empty v-if="recommendations.length === 0 && !loading" description="暂无推荐" :image-size="60" class="small-empty" />
+      <el-empty v-if="displayCandidates.length === 0 && !loading" description="暂无推荐" :image-size="60" class="small-empty" />
     </div>
 
     <div class="persona-manager">
@@ -46,6 +53,11 @@
         </el-tag>
       </div>
       <div class="persona-actions">
+        <el-select v-model="selectedMode" size="small" class="mode-select" @change="handleModeChange">
+          <el-option label="推荐模式" value="recommend" />
+          <el-option label="半自动模式" value="semi_auto" />
+          <el-option label="自动模式" value="auto" />
+        </el-select>
         <el-button text size="small" @click="showPersonaDialog = true">
           人格管理
         </el-button>
@@ -125,7 +137,7 @@ import { ElMessage } from 'element-plus'
 import { MagicStick, Refresh, DocumentCopy } from '@element-plus/icons-vue'
 import * as aiApi from '@/api/ai'
 import * as aiConfigApi from '@/api/aiConfig'
-import type { ArchiveKeywordItem, ArchiveMemoryResponse } from '@/api/ai'
+import type { ArchiveKeywordItem, ArchiveMemoryResponse, RecommendationCandidate, RecommendationMode } from '@/api/ai'
 import type { AIPersona } from '@/api/aiConfig'
 import AIPersonaDialog from '@/components/AIPersonaDialog.vue'
 
@@ -141,9 +153,11 @@ const loading = ref(false)
 const archiveLoading = ref(false)
 const memoryLoading = ref(false)
 const recommendations = ref<string[]>([])
+const candidates = ref<RecommendationCandidate[]>([])
 const recommendationIds = ref<number[]>([])
 const showCustomPrompt = ref(false)
 const customPrompt = ref('')
+const selectedMode = ref<RecommendationMode>('recommend')
 const showPersonaDialog = ref(false)
 const activePersona = ref<AIPersona | null>(null)
 
@@ -158,12 +172,23 @@ const activePersonaDisplay = computed(() => {
   return `${icon} ${persona.name}`
 })
 
-watch(() => props.contactId, (newId) => {
+const displayCandidates = computed(() => {
+  if (candidates.value.length > 0) {
+    return candidates.value
+  }
+  return recommendations.value.map((text, index) => ({
+    id: recommendationIds.value[index],
+    text
+  }))
+})
+
+watch(() => props.contactId, async (newId) => {
   if (newId) {
     memoryData.value = null
     memoryKeywords.value = []
-    void loadActivePersona()
-    void loadRecommendations()
+    await loadActivePersona()
+    await loadModeSetting()
+    await loadRecommendations()
   }
 }, { immediate: true })
 
@@ -182,10 +207,15 @@ async function loadRecommendations() {
     const res = await aiApi.generateRecommendations({
       contact_id: props.contactId,
       custom_prompt: customPrompt.value || undefined,
-      context_count: 10
+      context_count: 10,
+      mode: selectedMode.value,
+      candidate_count: 3,
+      need_scores: true,
+      preview_only: true
     })
     recommendations.value = res.recommendations || []
     recommendationIds.value = res.recommendation_ids || []
+    candidates.value = res.candidates || []
   } catch (error) {
     console.error('Generate recommendations error:', error)
     ElMessage.error('生成推荐失败')
@@ -241,6 +271,37 @@ async function refreshRecommendations() {
   ElMessage.success('已刷新推荐')
 }
 
+async function loadModeSetting() {
+  if (!props.contactId) return
+  try {
+    const modeRes = await aiApi.getRecommendationMode(props.contactId)
+    const mode = modeRes.mode
+    if (mode === 'recommend' || mode === 'semi_auto' || mode === 'auto') {
+      selectedMode.value = mode
+    } else {
+      selectedMode.value = 'recommend'
+    }
+  } catch (error) {
+    console.error('Load recommendation mode error:', error)
+    selectedMode.value = 'recommend'
+  }
+}
+
+async function handleModeChange() {
+  if (!props.contactId) return
+  try {
+    await aiApi.setRecommendationMode({
+      contact_id: props.contactId,
+      mode: selectedMode.value,
+      enabled: true
+    })
+    ElMessage.success('模式已更新')
+    await loadRecommendations()
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '模式更新失败')
+  }
+}
+
 async function loadActivePersona() {
   try {
     const res = await aiConfigApi.getAIPersonas()
@@ -284,6 +345,11 @@ function showCustomPromptDialog() {
 function applyCustomPrompt() {
   showCustomPrompt.value = false
   void loadRecommendations()
+}
+
+function formatScore(value?: number | null) {
+  if (value === undefined || value === null) return '-'
+  return Number(value).toFixed(2)
 }
 
 function formatDateTime(dateStr?: string) {
@@ -367,6 +433,11 @@ function formatDateTime(dateStr?: string) {
   min-width: 0;
 }
 
+.rec-main {
+  flex: 1;
+  min-width: 0;
+}
+
 .rec-number {
   font-weight: 600;
   color: #409eff;
@@ -376,11 +447,19 @@ function formatDateTime(dateStr?: string) {
 }
 
 .rec-text {
-  flex: 1;
   color: #303133;
   font-size: 12px;
   line-height: 1.4;
   word-break: break-word;
+}
+
+.rec-meta {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  color: #909399;
+  margin-top: 4px;
+  flex-wrap: wrap;
 }
 
 .persona-manager {
@@ -402,6 +481,10 @@ function formatDateTime(dateStr?: string) {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.mode-select {
+  width: 132px;
 }
 
 .label {

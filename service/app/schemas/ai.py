@@ -1,6 +1,7 @@
+from datetime import datetime
+from typing import Dict, List, Optional
+
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-from datetime import datetime, date
 
 
 # ============== AI推荐相关 ==============
@@ -11,11 +12,29 @@ class RecommendationRequest(BaseModel):
     style: Optional[str] = "friendly"  # formal/friendly/concise/humorous
     custom_prompt: Optional[str] = None
     context_count: Optional[int] = 10
+    mode: Optional[str] = "recommend"  # recommend/semi_auto/auto
+    candidate_count: Optional[int] = 3
+    need_scores: Optional[bool] = True
+    preview_only: Optional[bool] = True
+
+
+class RecommendationCandidate(BaseModel):
+    """推荐候选（统一推荐/代聊结构）"""
+    id: Optional[int] = None
+    text: str
+    style_score: Optional[float] = None
+    sendability_score: Optional[float] = None
+    risk_level: Optional[str] = None
+    risk_tags: Optional[List[str]] = None
 
 
 class RecommendationResponse(BaseModel):
     """生成推荐响应"""
     recommendations: List[str]
+    candidates: Optional[List[RecommendationCandidate]] = None
+    mode: str = "recommend"
+    needs_human_confirm: Optional[bool] = None
+    auto_sent: Optional[bool] = None
     model: str
     usage: Dict[str, int]
     recommendation_ids: Optional[List[int]] = None
@@ -24,6 +43,30 @@ class RecommendationResponse(BaseModel):
 class AcceptRecommendationRequest(BaseModel):
     """采纳推荐请求"""
     selected_index: int
+    send_now: Optional[bool] = False
+    edited_text: Optional[str] = None
+    dry_run: Optional[bool] = False
+
+
+class RecommendationModeUpdateRequest(BaseModel):
+    """推荐/代聊模式配置请求"""
+    contact_id: Optional[int] = None
+    mode: str = "recommend"  # recommend/semi_auto/auto
+    enabled: bool = True
+    confidence_threshold: Optional[float] = 0.85
+    cooldown_seconds: Optional[int] = 120
+    allow_auto_send: Optional[bool] = False
+
+
+class RecommendationModeResponse(BaseModel):
+    """推荐/代聊模式配置响应"""
+    contact_id: Optional[int] = None
+    mode: str = "recommend"
+    enabled: bool = True
+    confidence_threshold: float = 0.85
+    cooldown_seconds: int = 120
+    allow_auto_send: bool = False
+    source: str = "default"
 
 
 # ============== 聊天统计相关 ==============

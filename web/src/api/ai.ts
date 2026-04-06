@@ -1,15 +1,34 @@
 import request from './index'
 
+export type RecommendationMode = 'recommend' | 'semi_auto' | 'auto'
+
 export interface RecommendationRequest {
   contact_id: number
   style?: 'formal' | 'friendly' | 'concise' | 'humorous'
   custom_prompt?: string
   context_count?: number
+  mode?: RecommendationMode
+  candidate_count?: number
+  need_scores?: boolean
+  preview_only?: boolean
+}
+
+export interface RecommendationCandidate {
+  id?: number | null
+  text: string
+  style_score?: number | null
+  sendability_score?: number | null
+  risk_level?: 'low' | 'medium' | 'high' | string | null
+  risk_tags?: string[] | null
 }
 
 export interface RecommendationResponse {
   recommendations: string[]
   recommendation_ids?: number[]
+  candidates?: RecommendationCandidate[]
+  mode?: RecommendationMode | string
+  needs_human_confirm?: boolean
+  auto_sent?: boolean
   model: string
   usage: {
     prompt_tokens: number
@@ -19,6 +38,28 @@ export interface RecommendationResponse {
 
 export interface AcceptRecommendationRequest {
   selected_index: number
+  send_now?: boolean
+  edited_text?: string
+  dry_run?: boolean
+}
+
+export interface RecommendationModeConfig {
+  contact_id?: number | null
+  mode: RecommendationMode | string
+  enabled: boolean
+  confidence_threshold: number
+  cooldown_seconds: number
+  allow_auto_send: boolean
+  source?: string
+}
+
+export interface RecommendationModeUpdateRequest {
+  contact_id?: number
+  mode: RecommendationMode | string
+  enabled: boolean
+  confidence_threshold?: number
+  cooldown_seconds?: number
+  allow_auto_send?: boolean
 }
 
 export interface ArchiveBuildRequest {
@@ -124,6 +165,16 @@ export async function generateRecommendations(data: RecommendationRequest): Prom
 
 export function acceptRecommendation(id: number, data: AcceptRecommendationRequest) {
   return request.post(`/ai/recommendations/${id}/accept`, data)
+}
+
+export async function getRecommendationMode(contact_id?: number): Promise<RecommendationModeConfig> {
+  return request.get('/ai/recommendations/mode', {
+    params: contact_id ? { contact_id } : {}
+  }) as Promise<RecommendationModeConfig>
+}
+
+export async function setRecommendationMode(data: RecommendationModeUpdateRequest): Promise<RecommendationModeConfig> {
+  return request.post('/ai/recommendations/mode', data) as Promise<RecommendationModeConfig>
 }
 
 export async function rebuildArchive(data: ArchiveBuildRequest): Promise<ArchiveBuildResponse> {

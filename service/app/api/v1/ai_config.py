@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta
+from collections import Counter
+import re
 from time import perf_counter
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +15,9 @@ from app.models.ai_chat_stat import AIRecommendationUsage
 from app.models.ai_call_log import AICallLog
 from app.models.ai_config import AIConfig
 from app.models.ai_persona import AIPersona
+from app.models.ai_persona_profile import AIPersonaProfile
+from app.models.message import Message
+from app.models.wechat_user import WechatUser
 from app.schemas.ai_config import (
     AICallLogDeleteResponse,
     AICallLogDetailResponse,
@@ -26,7 +31,10 @@ from app.schemas.ai_config import (
     AIModelsResponse,
     AIPersonaCreate,
     AIPersonaListResponse,
+    AIPersonaProfileResponse,
     AIPersonaResponse,
+    AIPersonaTrainRequest,
+    AIPersonaTrainResponse,
     AIPersonaUpdate,
     AITestRequest,
     AITestResult,
@@ -739,6 +747,228 @@ async def activate_persona(persona_id: int, db: AsyncSession = Depends(get_db)):
     cleared_result = await db.execute(delete(AIRecommendationUsage))
     await db.commit()
     return {"success": True, "cleared_cache_count": int(cleared_result.rowcount or 0)}
+
+
+@router.post("/personas/{persona_id}/train", response_model=AIPersonaTrainResponse)
+async def train_persona(
+    persona_id: int,
+    data: AIPersonaTrainRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    persona = await db.get(AIPersona, persona_id)
+    if not persona:
+        raise HTTPException(status_code=404, detail="人格不存在")
+
+    if data.contact_id is not None:
+        contact = await db.get(WechatUser, data.contact_id)
+        if not contact:
+            raise HTTPException(status_code=404, detail="联系人不存在")
+
+    max_messages = max(100, min(int(data.max_messages or 5000), 20000))
+    min_reply_len = max(1, min(int(data.min_reply_length or 2), 20))
+    scope = (data.scope or "recent_90d").strip().lower()
+    days_map = {"recent_30d": 30, "recent_90d": 90}
+    since_time = None
+    if scope in days_map:
+        since_time = datetime.now() - timedelta(days=days_map[scope])
+
+    query = select(Message).where(
+        Message.is_self.is_(True),
+        Message.content.is_not(None),
+    )
+    if data.contact_id is not None:
+        query = query.where(Message.talker_id == data.contact_id)
+    if since_time is not None:
+        query = query.where(Message.msg_time >= since_time)
+    query = query.order_by(Message.msg_time.desc(), Message.id.desc()).limit(max_messages)
+
+    result = await db.execute(query)
+    rows = list(result.scalars().all())
+    texts = []
+    for row in rows:
+        raw = (row.content or "").strip()
+        normalized = re.sub(r"\s+", " ", raw)
+        if len(normalized) >= min_reply_len:
+            texts.append(normalized)
+
+    summary = _build_persona_summary(texts)
+    processed_messages = len(texts)
+    sample_pairs = max(0, processed_messages - 1)
+
+    profile_query = select(AIPersonaProfile).where(
+        AIPersonaProfile.persona_id == persona_id,
+        AIPersonaProfile.contact_id == data.contact_id,
+    ).order_by(AIPersonaProfile.updated_at.desc(), AIPersonaProfile.id.desc()).limit(1)
+    profile_row = (await db.execute(profile_query)).scalar_one_or_none()
+
+    if profile_row is None:
+        profile_row = AIPersonaProfile(
+            persona_id=persona_id,
+            contact_id=data.contact_id,
+            profile_version=1,
+            summary_json=summary,
+            source_message_count=processed_messages,
+            sample_pairs=sample_pairs,
+        )
+        db.add(profile_row)
+        await db.flush()
+    else:
+        profile_row.profile_version = int(profile_row.profile_version or 0) + 1
+        profile_row.summary_json = summary
+        profile_row.source_message_count = processed_messages
+        profile_row.sample_pairs = sample_pairs
+
+    # 训练后清理推荐缓存，确保新画像立即生效
+    clear_recommendation_cache()
+    await db.execute(delete(AIRecommendationUsage))
+    await db.commit()
+
+    return AIPersonaTrainResponse(
+        success=True,
+        persona_id=persona_id,
+        profile_version=int(profile_row.profile_version or 1),
+        processed_messages=processed_messages,
+        sample_pairs=sample_pairs,
+        updated_at=profile_row.updated_at or datetime.now(),
+    )
+
+
+@router.get("/personas/{persona_id}/profile", response_model=AIPersonaProfileResponse)
+async def get_persona_profile(
+    persona_id: int,
+    contact_id: Optional[int] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    persona = await db.get(AIPersona, persona_id)
+    if not persona:
+        raise HTTPException(status_code=404, detail="人格不存在")
+
+    if contact_id is not None:
+        contact = await db.get(WechatUser, contact_id)
+        if not contact:
+            raise HTTPException(status_code=404, detail="联系人不存在")
+
+    profile = await _get_persona_profile_row(db, persona_id=persona_id, contact_id=contact_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="人格训练画像不存在")
+
+    return AIPersonaProfileResponse(
+        persona_id=persona_id,
+        contact_id=profile.contact_id,
+        profile_version=int(profile.profile_version or 1),
+        summary=dict(profile.summary_json or {}),
+        source_message_count=int(profile.source_message_count or 0),
+        sample_pairs=int(profile.sample_pairs or 0),
+        updated_at=profile.updated_at or profile.created_at or datetime.now(),
+    )
+
+
+@router.delete("/personas/{persona_id}/profile")
+async def delete_persona_profile(
+    persona_id: int,
+    contact_id: Optional[int] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    persona = await db.get(AIPersona, persona_id)
+    if not persona:
+        raise HTTPException(status_code=404, detail="人格不存在")
+
+    if contact_id is not None:
+        contact = await db.get(WechatUser, contact_id)
+        if not contact:
+            raise HTTPException(status_code=404, detail="联系人不存在")
+
+    stmt = delete(AIPersonaProfile).where(
+        AIPersonaProfile.persona_id == persona_id,
+        AIPersonaProfile.contact_id == contact_id,
+    )
+    result = await db.execute(stmt)
+
+    clear_recommendation_cache()
+    await db.execute(delete(AIRecommendationUsage))
+    await db.commit()
+    return {"success": True, "deleted_count": int(result.rowcount or 0)}
+
+
+async def _get_persona_profile_row(
+    db: AsyncSession,
+    persona_id: int,
+    contact_id: Optional[int],
+) -> Optional[AIPersonaProfile]:
+    if contact_id is not None:
+        contact_query = (
+            select(AIPersonaProfile)
+            .where(
+                AIPersonaProfile.persona_id == persona_id,
+                AIPersonaProfile.contact_id == contact_id,
+            )
+            .order_by(AIPersonaProfile.updated_at.desc(), AIPersonaProfile.id.desc())
+            .limit(1)
+        )
+        contact_row = (await db.execute(contact_query)).scalar_one_or_none()
+        if contact_row:
+            return contact_row
+
+    global_query = (
+        select(AIPersonaProfile)
+        .where(
+            AIPersonaProfile.persona_id == persona_id,
+            AIPersonaProfile.contact_id.is_(None),
+        )
+        .order_by(AIPersonaProfile.updated_at.desc(), AIPersonaProfile.id.desc())
+        .limit(1)
+    )
+    return (await db.execute(global_query)).scalar_one_or_none()
+
+
+def _build_persona_summary(texts: List[str]) -> Dict[str, Any]:
+    if not texts:
+        return {
+            "tone": "暂无样本",
+            "avg_length": 0,
+            "opening_phrases": [],
+            "ending_phrases": [],
+            "emoji_preference": [],
+        }
+
+    opening_counter: Counter[str] = Counter()
+    ending_counter: Counter[str] = Counter()
+    emoji_counter: Counter[str] = Counter()
+    total_len = 0
+    exclamation_count = 0
+
+    for text in texts:
+        clean = text.strip()
+        if not clean:
+            continue
+
+        total_len += len(clean)
+        if "!" in clean or "！" in clean:
+            exclamation_count += 1
+
+        opening_counter[clean[:4]] += 1
+        ending_counter[clean[-4:]] += 1
+
+        for ch in clean:
+            if re.match(r"[\U0001F300-\U0001FAFF]", ch):
+                emoji_counter[ch] += 1
+
+    avg_length = int(round(total_len / max(1, len(texts))))
+    exclamation_ratio = exclamation_count / max(1, len(texts))
+    if avg_length <= 12:
+        tone = "简洁直接"
+    elif exclamation_ratio >= 0.3:
+        tone = "热情积极"
+    else:
+        tone = "友好稳重"
+
+    return {
+        "tone": tone,
+        "avg_length": avg_length,
+        "opening_phrases": [k for k, _ in opening_counter.most_common(5) if k.strip()],
+        "ending_phrases": [k for k, _ in ending_counter.most_common(5) if k.strip()],
+        "emoji_preference": [k for k, _ in emoji_counter.most_common(5)],
+    }
 
 
 @router.get("/stats/today", response_model=AIUsageStats)

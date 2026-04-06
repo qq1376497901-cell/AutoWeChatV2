@@ -95,9 +95,9 @@
       <el-card shadow="hover" class="action-card" @click="showPersonaDialog = true">
         <div class="action-content">
           <el-icon :size="24"><User /></el-icon>
-          <span>人格管理</span>
+          <span>人格管理/训练</span>
         </div>
-        <div class="action-desc">配置 AI 回复的人格和风格</div>
+        <div class="action-desc">配置人格并基于历史聊天训练画像</div>
       </el-card>
 
       <el-card shadow="hover" class="action-card" @click="showStatsDialog = true">

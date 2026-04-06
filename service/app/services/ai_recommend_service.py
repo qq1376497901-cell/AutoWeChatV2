@@ -14,6 +14,7 @@ from app.core.ai_recommend_cache import get_recommendation_cache, set_recommenda
 from app.models import (
     AIConfig,
     AIPersona,
+    AIPersonaProfile,
     AIRecommendation,
     AIRecommendationUsage,
     Message,
@@ -31,6 +32,8 @@ class RecommendationResult:
     model: str
     usage: Dict[str, int]
     recommendation_ids: List[int]
+    mode: str = "recommend"
+    profile_version: int = 0
 
 
 class AIRecommendService:
@@ -75,9 +78,13 @@ class AIRecommendService:
         style: str = "friendly",
         custom_prompt: Optional[str] = None,
         context_count: int = 10,
+        mode: str = "recommend",
+        candidate_count: int = 3,
     ) -> RecommendationResult:
         style_key = self._normalize_style(style)
+        mode_key = self._normalize_mode(mode)
         limit = max(1, min(int(context_count or 10), 30))
+        candidate_limit = max(1, min(int(candidate_count or 3), 5))
         prompt_key = (custom_prompt or "").strip()
 
         messages = await self._get_recent_messages(contact_id, limit)
@@ -88,12 +95,22 @@ class AIRecommendService:
         if latest_message.id is None:
             raise ValueError("Invalid latest message, please sync and retry")
 
+        persona = await self._get_active_persona()
+        persona_profile = await self._get_active_persona_profile(
+            contact_id=contact_id,
+            persona_id=int(persona.id) if persona and persona.id is not None else None,
+        )
+        profile_version = int(persona_profile.profile_version or 0) if persona_profile else 0
+        style_cache_key = f"{style_key}|{mode_key}"
+
         cached_payload = get_recommendation_cache(
             contact_id=contact_id,
             latest_message_id=int(latest_message.id),
-            style=style_key,
+            style=style_cache_key,
             custom_prompt=prompt_key,
             context_count=limit,
+            mode=mode_key,
+            persona_profile_version=profile_version,
         )
         if cached_payload:
             return RecommendationResult(
@@ -101,6 +118,8 @@ class AIRecommendService:
                 model=str(cached_payload.get("model") or "cache"),
                 usage=dict(cached_payload.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0}),
                 recommendation_ids=[int(x) for x in (cached_payload.get("recommendation_ids") or [])],
+                mode=mode_key,
+                profile_version=profile_version,
             )
 
         # custom_prompt 会显著改变输出，数据库兜底缓存仅在无 custom_prompt 时启用。
@@ -108,13 +127,14 @@ class AIRecommendService:
             db_cached = await self._load_cached_recommendations_from_db(
                 user_id=contact_id,
                 message_id=int(latest_message.id),
-                style=style_key,
+                style=style_cache_key,
+                candidate_count=candidate_limit,
             )
             if db_cached:
                 set_recommendation_cache(
                     contact_id=contact_id,
                     latest_message_id=int(latest_message.id),
-                    style=style_key,
+                    style=style_cache_key,
                     custom_prompt=prompt_key,
                     context_count=limit,
                     value={
@@ -123,7 +143,11 @@ class AIRecommendService:
                         "usage": db_cached.usage,
                         "recommendation_ids": db_cached.recommendation_ids,
                     },
+                    mode=mode_key,
+                    persona_profile_version=profile_version,
                 )
+                db_cached.mode = mode_key
+                db_cached.profile_version = profile_version
                 return db_cached
 
         query_text = self._build_query_text(messages, custom_prompt)
@@ -134,7 +158,6 @@ class AIRecommendService:
         )
 
         config = await self._get_active_ai_config()
-        persona = await self._get_active_persona()
 
         recommendations: List[str]
         model_name = "fallback-template"
@@ -150,6 +173,7 @@ class AIRecommendService:
                     style=style_key,
                     custom_prompt=custom_prompt,
                     persona=persona,
+                    persona_profile=persona_profile,
                     archive_context=archive_context,
                 )
             except Exception as exc:
@@ -164,13 +188,17 @@ class AIRecommendService:
         else:
             recommendations = self._build_fallback_recommendations(style_key, messages, custom_prompt)
 
-        cleaned_recommendations = self._normalize_recommendations(recommendations, style_key)
+        cleaned_recommendations = self._normalize_recommendations(
+            recommendations,
+            style_key,
+            limit_count=candidate_limit,
+        )
         recommendation_ids = await self._save_recommendations(
             user_id=contact_id,
             message_id=latest_message.id,
             provider=provider_name,
             model=model_name,
-            style=style_key,
+            style=style_cache_key,
             recommendations=cleaned_recommendations,
         )
         await self.db.commit()
@@ -178,7 +206,7 @@ class AIRecommendService:
         set_recommendation_cache(
             contact_id=contact_id,
             latest_message_id=int(latest_message.id),
-            style=style_key,
+            style=style_cache_key,
             custom_prompt=prompt_key,
             context_count=limit,
             value={
@@ -187,6 +215,8 @@ class AIRecommendService:
                 "usage": usage,
                 "recommendation_ids": recommendation_ids,
             },
+            mode=mode_key,
+            persona_profile_version=profile_version,
         )
 
         return RecommendationResult(
@@ -194,6 +224,8 @@ class AIRecommendService:
             model=model_name,
             usage=usage,
             recommendation_ids=recommendation_ids,
+            mode=mode_key,
+            profile_version=profile_version,
         )
 
     async def _load_cached_recommendations_from_db(
@@ -201,6 +233,7 @@ class AIRecommendService:
         user_id: int,
         message_id: int,
         style: str,
+        candidate_count: int = 3,
     ) -> Optional[RecommendationResult]:
         usage_result = await self.db.execute(
             select(AIRecommendationUsage)
@@ -252,13 +285,20 @@ class AIRecommendService:
                 selected_ids.append(int(candidates.pop(0)))
 
         return RecommendationResult(
-            recommendations=recommendations[:3],
+            recommendations=recommendations[:candidate_count],
             model=model_name,
             usage={"prompt_tokens": 0, "completion_tokens": 0},
-            recommendation_ids=selected_ids,
+            recommendation_ids=selected_ids[:candidate_count],
         )
 
-    async def accept_recommendation(self, recommendation_id: int, selected_index: int) -> Dict[str, Any]:
+    async def accept_recommendation(
+        self,
+        recommendation_id: int,
+        selected_index: int,
+        send_now: bool = False,
+        edited_text: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
         recommendation = await self.db.get(AIRecommendation, recommendation_id)
         if not recommendation:
             raise ValueError("Recommendation not found")
@@ -299,10 +339,15 @@ class AIRecommendService:
             message.is_recommended = True
 
         await self.db.commit()
+        sent_text = (edited_text or recommendation.recommendation or "").strip()
         return {
             "success": True,
             "recommendation_id": recommendation_id,
             "selected_index": selected,
+            "sent": bool(send_now and not dry_run and sent_text),
+            "send_now": bool(send_now),
+            "dry_run": bool(dry_run),
+            "sent_text": sent_text if (send_now or dry_run) else None,
         }
 
     async def _get_recent_messages(self, contact_id: int, count: int) -> List[Message]:
@@ -338,6 +383,38 @@ class AIRecommendService:
         )
         return result.scalar_one_or_none()
 
+    async def _get_active_persona_profile(
+        self,
+        contact_id: int,
+        persona_id: Optional[int],
+    ) -> Optional[AIPersonaProfile]:
+        if not persona_id:
+            return None
+
+        contact_result = await self.db.execute(
+            select(AIPersonaProfile)
+            .where(
+                AIPersonaProfile.persona_id == persona_id,
+                AIPersonaProfile.contact_id == contact_id,
+            )
+            .order_by(AIPersonaProfile.updated_at.desc(), AIPersonaProfile.id.desc())
+            .limit(1)
+        )
+        contact_profile = contact_result.scalar_one_or_none()
+        if contact_profile:
+            return contact_profile
+
+        global_result = await self.db.execute(
+            select(AIPersonaProfile)
+            .where(
+                AIPersonaProfile.persona_id == persona_id,
+                AIPersonaProfile.contact_id.is_(None),
+            )
+            .order_by(AIPersonaProfile.updated_at.desc(), AIPersonaProfile.id.desc())
+            .limit(1)
+        )
+        return global_result.scalar_one_or_none()
+
     async def _generate_with_model(
         self,
         config: AIConfig,
@@ -345,13 +422,14 @@ class AIRecommendService:
         style: str,
         custom_prompt: Optional[str],
         persona: Optional[AIPersona],
+        persona_profile: Optional[AIPersonaProfile],
         archive_context: str,
     ) -> Tuple[List[str], str, Dict[str, int]]:
         started = perf_counter()
         errors: List[str] = []
         trace_id = new_trace_id()
 
-        system_prompt = self._build_system_prompt(style, custom_prompt, persona)
+        system_prompt = self._build_system_prompt(style, custom_prompt, persona, persona_profile)
         user_prompt = self._build_user_prompt(messages, archive_context)
         provider_name = self._provider_to_str(config.provider)
 
@@ -456,6 +534,12 @@ class AIRecommendService:
             return "friendly"
         return value
 
+    def _normalize_mode(self, mode: Optional[str]) -> str:
+        value = (mode or "recommend").strip().lower()
+        if value not in {"recommend", "semi_auto", "auto"}:
+            return "recommend"
+        return value
+
     def _build_query_text(self, messages: List[Message], custom_prompt: Optional[str]) -> str:
         if custom_prompt and custom_prompt.strip():
             return custom_prompt.strip()
@@ -464,7 +548,13 @@ class AIRecommendService:
                 return msg.content.strip()
         return (messages[-1].content or "") if messages else ""
 
-    def _build_system_prompt(self, style: str, custom_prompt: Optional[str], persona: Optional[AIPersona]) -> str:
+    def _build_system_prompt(
+        self,
+        style: str,
+        custom_prompt: Optional[str],
+        persona: Optional[AIPersona],
+        persona_profile: Optional[AIPersonaProfile],
+    ) -> str:
         lines = [
             "You are a WeChat reply assistant.",
             f"Style: {self.STYLE_HINTS.get(style, self.STYLE_HINTS['friendly'])}",
@@ -481,6 +571,20 @@ class AIRecommendService:
                 lines.append("Do: " + "; ".join([str(x) for x in persona.do_list[:5]]))
             if persona.dont_list:
                 lines.append("Avoid: " + "; ".join([str(x) for x in persona.dont_list[:5]]))
+        if persona_profile and isinstance(persona_profile.summary_json, dict):
+            profile_summary = persona_profile.summary_json
+            tone = profile_summary.get("tone")
+            if isinstance(tone, str) and tone.strip():
+                lines.append(f"Learned tone profile: {tone.strip()}")
+            opening = profile_summary.get("opening_phrases")
+            if isinstance(opening, list) and opening:
+                lines.append("Preferred openings: " + "; ".join([str(x) for x in opening[:5]]))
+            ending = profile_summary.get("ending_phrases")
+            if isinstance(ending, list) and ending:
+                lines.append("Preferred endings: " + "; ".join([str(x) for x in ending[:5]]))
+            avg_len = profile_summary.get("avg_length")
+            if isinstance(avg_len, (int, float)):
+                lines.append(f"Preferred average length: {int(avg_len)} characters")
         if custom_prompt:
             lines.append(f"Extra requirement: {custom_prompt.strip()}")
 
@@ -525,9 +629,10 @@ class AIRecommendService:
 
         return base[:3]
 
-    def _normalize_recommendations(self, items: List[str], style: str) -> List[str]:
+    def _normalize_recommendations(self, items: List[str], style: str, limit_count: int = 3) -> List[str]:
         cleaned: List[str] = []
         seen = set()
+        target_count = max(1, min(int(limit_count or 3), 5))
 
         for item in items or []:
             if not isinstance(item, str):
@@ -543,18 +648,18 @@ class AIRecommendService:
                 continue
             seen.add(text)
             cleaned.append(text)
-            if len(cleaned) >= 3:
+            if len(cleaned) >= target_count:
                 break
 
-        if len(cleaned) < 3:
+        if len(cleaned) < target_count:
             for fallback in self.STYLE_FALLBACKS.get(style, self.STYLE_FALLBACKS["friendly"]):
                 if fallback not in seen:
                     cleaned.append(fallback)
                     seen.add(fallback)
-                if len(cleaned) >= 3:
+                if len(cleaned) >= target_count:
                     break
 
-        return cleaned[:3]
+        return cleaned[:target_count]
 
     def _extract_content_from_chat_completions(self, payload: Any) -> str:
         if not isinstance(payload, dict):

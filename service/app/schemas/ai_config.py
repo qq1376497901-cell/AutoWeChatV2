@@ -178,6 +178,33 @@ class AIPersonaListResponse(BaseModel):
     customs: List[AIPersonaResponse]
 
 
+class AIPersonaTrainRequest(BaseModel):
+    contact_id: Optional[int] = None
+    scope: Optional[str] = "recent_90d"  # all/recent_90d/recent_30d
+    max_messages: Optional[int] = 5000
+    min_reply_length: Optional[int] = 2
+    rebuild: Optional[bool] = True
+
+
+class AIPersonaTrainResponse(BaseModel):
+    success: bool
+    persona_id: int
+    profile_version: int
+    processed_messages: int
+    sample_pairs: int
+    updated_at: datetime
+
+
+class AIPersonaProfileResponse(BaseModel):
+    persona_id: int
+    contact_id: Optional[int] = None
+    profile_version: int
+    summary: Dict[str, Any]
+    source_message_count: int
+    sample_pairs: int
+    updated_at: datetime
+
+
 # ============== 使用统计 ==============
 
 class AIUsageStats(BaseModel):

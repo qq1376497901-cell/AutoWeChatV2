@@ -1,159 +1,164 @@
-﻿# AI推荐与统计接口
+﻿# AI推荐、代聊与统计接口
 
 ## 基本信息
 
 - 路由文件：`service/app/api/v1/ai.py`
 - 前缀：`/api/v1/ai`
+- 设计原则：AI代聊不单独拆新体系，统一并入“推荐接口”，通过模式参数控制行为。
+
+## 一体化能力说明
+
+1. 推荐模式（`recommend`）
+- 只返回候选回复，不自动发送。
+
+2. 半自动模式（`semi_auto`）
+- 返回候选回复，用户点选后确认发送。
+
+3. 自动模式（`auto`）
+- 满足阈值与风控规则时自动发送，否则降级为半自动确认。
+
+说明：三种模式都走同一套推荐主链路（上下文检索 + 人格约束 + 评分风控）。
+
+---
 
 ## 接口列表
 
-### 1. 生成 AI 推荐
+### 1. 生成 AI 推荐/代聊候选（统一入口）
 
 - 方法：`POST`
 - 路径：`/api/v1/ai/recommendations`
-- 请求体：`RecommendationRequest`
-- 响应模型：`RecommendationResponse`
+- 请求体：`RecommendationRequest`（扩展）
+- 响应模型：`RecommendationResponse`（扩展）
 
-#### 1.1 请求参数定义（当前）
-
-`RecommendationRequest`（`service/app/schemas/ai.py`）：
+#### 1.1 请求参数定义（统一版）
 
 - `contact_id: int` 必填，联系人 ID
-- `style?: string` 可选，默认 `friendly`
-  - 当前约定值：`formal | friendly | concise | humorous`
-- `custom_prompt?: string` 可选，自定义风格描述
 - `context_count?: int` 可选，默认 `10`
+- `custom_prompt?: string` 可选，附加要求
+- `mode?: string` 可选，默认 `recommend`
+  - `recommend | semi_auto | auto`
+- `candidate_count?: int` 可选，默认 `3`，建议 `1~5`
+- `need_scores?: bool` 可选，默认 `true`
+- `preview_only?: bool` 可选，默认 `true`
+  - `true`：仅生成候选
+  - `false`：允许进入自动发送判定（仅 `auto` 生效）
 
-#### 1.2 响应结构定义（当前开发版）
+#### 1.2 响应结构定义（统一版）
 
-`RecommendationResponse`：
+- `recommendations: string[]` 兼容字段（保留）
+- `recommendation_ids?: number[]` 兼容字段（保留）
+- `candidates?: CandidateItem[]` 新字段（代聊推荐主字段）
+  - `id: number`
+  - `text: string`
+  - `style_score?: number`
+  - `sendability_score?: number`
+  - `risk_level?: low|medium|high`
+  - `risk_tags?: string[]`
+- `mode: string` 本次生效模式
+- `needs_human_confirm?: bool` 是否需要人工确认
+- `auto_sent?: bool` 是否已自动发送
+- `model: string`
+- `usage: { prompt_tokens, completion_tokens }`
 
-- `recommendations: string[]` 推荐回复列表（默认 3 条）
-- `model: string` 本次调用的模型名（优先来自激活配置）
-- `usage: { prompt_tokens, completion_tokens }` 模型返回的 token 使用信息
-- `recommendation_ids?: number[]` 推荐记录 ID 列表（与 `recommendations` 一一对应）
+#### 1.3 业务处理流程（统一版）
 
-#### 1.3 业务处理流程（开发实现）
+1. 路由层接收 `POST /api/v1/ai/recommendations`。
+2. 校验联系人是否存在。
+3. 服务层读取：
+- 激活 AI 配置（模型）
+- 激活人格（`ai_personas`）
+- 人格训练画像（见 `ai配置接口.md` 人格训练部分）
+- 最近消息上下文 + 聊天归档记忆
+4. 生成候选回复。
+5. 打分与风控：风格一致性、可发送性、风险等级。
+6. 按模式处理：
+- `recommend`：直接返回候选
+- `semi_auto`：返回候选并标记 `needs_human_confirm=true`
+- `auto`：满足阈值且低风险则自动发送，否则转人工确认
+7. 落库：`ai_recommendations`、`ai_recommendation_usages`，并更新统计。
 
-1. 路由层接收请求：`POST /api/v1/ai/recommendations`
-2. 校验联系人是否存在：
-   - `db.get(WechatUser, request.contact_id)`
-   - 不存在返回 `404 Contact not found`
-3. 调用服务层：
-   - `AIRecommendService.generate_recommendations(...)`
-4. 服务层处理：
-   - 查询激活 AI 配置（`ai_configs.is_active = true`）
-   - 查询激活人格配置（`ai_personas.is_active = true`，可为空）
-   - 查询最近消息上下文 `_get_recent_messages(contact_id, context_count)`，并定位最新消息
-   - 构建 Prompt：
-     - system：角色约束 + 风格约束 + 人格规则
-     - user：最近上下文 + 自定义提示词（如有）
-   - 调用兼容 OpenAI 协议的 `/chat/completions`（带网络回退策略）
-   - 解析模型输出为 3 条推荐（JSON 优先，文本降级解析）
-   - 模型调用失败时降级为本地模板推荐，保证接口可用
-   - 将推荐结果写入 `ai_recommendations`
-   - 回写配置统计：`total_calls`、`total_tokens`
-5. 路由层组装响应：
-   - 返回 `recommendations + model + usage + recommendation_ids`
+#### 1.4 关键规则
 
-#### 1.4 关键业务规则（开发实现）
+- 风格来源优先级：`custom_prompt > 激活人格训练画像 > 激活人格基础定义`。
+- `style` 作为历史兼容字段逐步弱化（由人格主导）。
+- 无法调用模型时可降级模板，保证可用性。
+- 缓存命中条件需包含：`contact_id + latest_message_id + mode + prompt_hash + active_persona_id + persona_profile_version`。
 
-- 自定义提示词优先级高于 `style`
-- `context_count` 会用于真实 Prompt 构建（默认 10，建议 5~20）
-- 未命中风格时回退到 `friendly`
-- 推荐结果会做后处理：去重、清洗、补齐到 3 条
-- 若无激活配置或模型不可用，会自动使用本地模板兜底
-- 每次生成都会尝试写入 `ai_recommendations`，便于后续采纳与统计
+---
 
-#### 1.5 错误与边界（开发实现）
-
-- 联系人不存在：`404`
-- 消息上下文为空：返回业务错误（建议先同步会话消息）
-- 模型网络/鉴权错误：服务层内部记录并自动降级模板，不直接抛 500
-- `style` 未做后端强枚举校验（由约定控制，异常值回退 `friendly`）
-
-#### 1.6 请求/响应示例
-
-请求：
-
-```json
-{
-  "contact_id": 123,
-  "style": "friendly",
-  "context_count": 10
-}
-```
-
-响应：
-
-```json
-{
-  "recommendations": [
-    "收到，我先确认一下细节，稍后给你明确答复。",
-    "好的，这件事我这边马上跟进，处理完第一时间同步你。",
-    "明白了，我先按你说的方向推进，有进展就回你。"
-  ],
-  "recommendation_ids": [101, 102, 103],
-  "model": "deepseek-chat",
-  "usage": {
-    "prompt_tokens": 468,
-    "completion_tokens": 132
-  }
-}
-```
-
-#### 1.7 后续增强建议
-
-1. 增加短时缓存（按 `contact_id + 最新消息ID + style + custom_prompt`）
-2. 增加推荐评分（语气匹配、长度、可执行性）
-3. 增加敏感词与风险表达过滤
-4. 增加“已采纳文本 -> 真正发送结果”的闭环统计
-
-#### 1.8 前端联动点
-
-- 前端调用：`web/src/api/ai.ts -> generateRecommendations(...)`
-- 展示组件：`web/src/components/AIRecommendCard.vue`
-- 交互：复制推荐文案后，回填到聊天输入框
-- 上下文增强：推荐服务会优先读取 `聊天压缩归档` 的相关片段与长期记忆（见 `docs/apis/聊天压缩归档接口.md`）
-
-### 2. 记录推荐采纳
+### 2. 采纳推荐/确认发送（统一接口）
 
 - 方法：`POST`
 - 路径：`/api/v1/ai/recommendations/{recommendation_id}/accept`
-- 请求体：`AcceptRecommendationRequest`
+- 请求体：`AcceptRecommendationRequest`（扩展）
 
-#### 2.1 当前实现说明
+请求字段建议：
 
-1. 校验 `recommendation_id` 是否存在于 `ai_recommendations`
-2. 将目标推荐标记为已采纳：`is_accepted = true`
-3. 查询同一消息下的推荐列表，写入 `ai_recommendation_usages`：
-   - `message_id`
-   - `user_id`
-   - `selected_index`
-   - `recommendations(JSON)`
-   - `is_accepted = true`
-   - `accepted_at = now`
-4. 回写 `messages.is_recommended = true`
-5. 返回：
-   - `success`
-   - `recommendation_id`
-   - `selected_index`
+- `selected_index: int` 必填
+- `send_now?: bool` 可选，默认 `false`
+- `edited_text?: string` 可选，发送前人工改写文本
+- `dry_run?: bool` 可选，默认 `false`
 
-### 3. 获取单聊统计
+说明：
+
+- `send_now=false`：仅记录采纳。
+- `send_now=true`：进入发送流程（半自动确认发送）。
+- 若发送失败，返回失败原因并保留采纳日志。
+
+---
+
+### 3. 设置推荐/代聊模式（会话级或全局）
+
+- 方法：`POST`
+- 路径：`/api/v1/ai/recommendations/mode`
+- 作用：管理推荐模式与自动发送门槛，不单独新开 `/ai/agent/*`。
+
+请求字段建议：
+
+- `contact_id?: int` 可选，不传为全局
+- `mode: recommend|semi_auto|auto`
+- `enabled: bool`
+- `confidence_threshold?: float` 默认 `0.85`
+- `cooldown_seconds?: int` 默认 `120`
+- `allow_auto_send?: bool` 默认 `false`
+
+### 4. 获取推荐/代聊模式
+
+- 方法：`GET`
+- 路径：`/api/v1/ai/recommendations/mode`
+- Query：`contact_id?`
+
+---
+
+### 5. 获取单聊统计
 
 - 方法：`GET`
 - 路径：`/api/v1/ai/chat-stats/{contact_id}`
 - Query：`time_range`（默认 `7days`）
 - 响应模型：`ChatStatsResponse`
 
-### 4. 获取整体统计
+### 6. 获取整体统计
 
 - 方法：`GET`
 - 路径：`/api/v1/ai/overview-stats`
 - 响应模型：`OverviewStatsResponse`
 
-### 5. 获取待跟进提醒
+### 7. 获取待跟进提醒
 
 - 方法：`GET`
 - 路径：`/api/v1/ai/followup-reminders`
 - 响应模型：`FollowupRemindersResponse`
+
+---
+
+## 前端联动点
+
+- 推荐/代聊主入口：`web/src/components/AIRecommendCard.vue`
+- 推荐 API：`web/src/api/ai.ts -> generateRecommendations()`
+- 人格与训练入口：`/settings/ai`（人格管理内）
+- 长期记忆来源：`聊天压缩归档接口`
+
+## 状态
+
+- 当前代码：推荐与统计已实现，代聊模式为设计合并方案。
+- 本文档已将“AI代聊”并入“AI推荐与统计”，避免重复设计。

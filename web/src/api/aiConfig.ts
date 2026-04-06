@@ -97,6 +97,33 @@ export interface AIPersonaUpdate {
   dont_list?: string[]
 }
 
+export interface AIPersonaTrainRequest {
+  contact_id?: number
+  scope?: 'all' | 'recent_90d' | 'recent_30d' | string
+  max_messages?: number
+  min_reply_length?: number
+  rebuild?: boolean
+}
+
+export interface AIPersonaTrainResponse {
+  success: boolean
+  persona_id: number
+  profile_version: number
+  processed_messages: number
+  sample_pairs: number
+  updated_at: string
+}
+
+export interface AIPersonaProfile {
+  persona_id: number
+  contact_id?: number | null
+  profile_version: number
+  summary: Record<string, any>
+  source_message_count: number
+  sample_pairs: number
+  updated_at: string
+}
+
 export interface AIUsageStats {
   total_calls: number
   total_tokens: number
@@ -238,6 +265,22 @@ export async function deleteAIPersona(id: number): Promise<void> {
 
 export async function activateAIPersona(id: number): Promise<void> {
   return request.patch(`/ai/personas/${id}/activate`) as Promise<void>
+}
+
+export async function trainAIPersona(id: number, data: AIPersonaTrainRequest): Promise<AIPersonaTrainResponse> {
+  return request.post(`/ai/personas/${id}/train`, data) as Promise<AIPersonaTrainResponse>
+}
+
+export async function getAIPersonaProfile(id: number, contact_id?: number): Promise<AIPersonaProfile> {
+  return request.get(`/ai/personas/${id}/profile`, {
+    params: contact_id ? { contact_id } : {}
+  }) as Promise<AIPersonaProfile>
+}
+
+export async function deleteAIPersonaProfile(id: number, contact_id?: number): Promise<{ success: boolean; deleted_count: number }> {
+  return request.delete(`/ai/personas/${id}/profile`, {
+    params: contact_id ? { contact_id } : {}
+  }) as Promise<{ success: boolean; deleted_count: number }>
 }
 
 // ============== 使用统计接口 ==============

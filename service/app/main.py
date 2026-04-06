@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.core.database import Base, engine
 from app.api.v1 import api_router
 from app.models import (
     WechatUser,
@@ -14,12 +15,14 @@ from app.models import (
     FollowupLog,
     AIConfig,
     AIPersona,
+    AIPersonaProfile,
     SyncRecord,
     SystemConfig,
     ChatArchiveChunk,
     ChatArchiveMemory,
     ChatArchiveKeyword,
     AICallLog,
+    AIRecommendationMode,
 )
 
 
@@ -38,6 +41,16 @@ app.add_middleware(
 )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
+
+
+@app.on_event("startup")
+async def ensure_database_schema() -> None:
+    """
+    Ensure newly added tables are created before handling requests.
+    This avoids runtime 500 errors when code is updated but init_db wasn't rerun yet.
+    """
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
 
 
 @app.get("/")

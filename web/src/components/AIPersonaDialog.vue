@@ -76,6 +76,73 @@
         </div>
         <el-empty v-else description="暂无自定义人格" />
       </el-tab-pane>
+
+      <el-tab-pane label="人格训练" name="training">
+        <div class="train-panel">
+          <el-form label-width="100px">
+            <el-form-item label="目标人格" required>
+              <el-select v-model="trainForm.persona_id" placeholder="请选择要训练的人格" style="width: 100%">
+                <el-option
+                  v-for="item in allPersonas"
+                  :key="item.id"
+                  :label="`${item.icon} ${item.name}`"
+                  :value="item.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="联系人ID">
+              <el-input-number v-model="trainForm.contact_id" :min="1" :precision="0" :step="1" />
+              <span class="tip-text">留空表示全局训练</span>
+            </el-form-item>
+            <el-form-item label="时间范围">
+              <el-select v-model="trainForm.scope" style="width: 100%">
+                <el-option label="最近30天" value="recent_30d" />
+                <el-option label="最近90天" value="recent_90d" />
+                <el-option label="全部历史" value="all" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="最大样本数">
+              <el-input-number v-model="trainForm.max_messages" :min="100" :max="20000" :step="100" />
+            </el-form-item>
+          </el-form>
+
+          <div class="train-actions">
+            <el-button type="primary" :loading="trainingLoading" @click="runTraining">开始训练</el-button>
+            <el-button :loading="profileLoading" @click="loadProfile">查看画像</el-button>
+            <el-button type="danger" plain :loading="profileLoading" @click="clearProfile">清理画像</el-button>
+          </div>
+
+          <div class="train-result" v-if="trainResult">
+            <el-alert
+              type="success"
+              :closable="false"
+              :title="`训练完成：样本 ${trainResult.processed_messages} 条，版本 v${trainResult.profile_version}`"
+            />
+          </div>
+
+          <div class="profile-preview" v-if="profileData">
+            <div class="profile-line">
+              <span>版本：v{{ profileData.profile_version }}</span>
+              <span>样本：{{ profileData.source_message_count }} 条</span>
+              <span>更新时间：{{ profileData.updated_at }}</span>
+            </div>
+            <div class="profile-line" v-if="profileData.summary?.tone">
+              语气：{{ profileData.summary.tone }}
+            </div>
+            <div class="profile-line" v-if="profileData.summary?.avg_length !== undefined">
+              平均长度：{{ profileData.summary.avg_length }}
+            </div>
+            <div class="profile-tags" v-if="profileData.summary?.opening_phrases?.length">
+              <span class="tag-title">高频开场：</span>
+              <el-tag v-for="item in profileData.summary.opening_phrases" :key="item" size="small">{{ item }}</el-tag>
+            </div>
+            <div class="profile-tags" v-if="profileData.summary?.ending_phrases?.length">
+              <span class="tag-title">高频结尾：</span>
+              <el-tag v-for="item in profileData.summary.ending_phrases" :key="item" size="small" type="success">{{ item }}</el-tag>
+            </div>
+          </div>
+        </div>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 创建/编辑人格弹窗 -->
@@ -168,7 +235,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import * as aiConfigApi from '@/api/aiConfig'
@@ -189,6 +256,10 @@ const showPreview = ref(false)
 const editingPersona = ref<aiConfigApi.AIPersona | null>(null)
 const previewingPersona = ref<aiConfigApi.AIPersona | null>(null)
 const saving = ref(false)
+const trainingLoading = ref(false)
+const profileLoading = ref(false)
+const trainResult = ref<aiConfigApi.AIPersonaTrainResponse | null>(null)
+const profileData = ref<aiConfigApi.AIPersonaProfile | null>(null)
 
 const personaForm = ref({
   name: '',
@@ -199,11 +270,24 @@ const personaForm = ref({
   dont_list_text: ''
 })
 
+const trainForm = ref({
+  persona_id: undefined as number | undefined,
+  contact_id: undefined as number | undefined,
+  scope: 'recent_90d',
+  max_messages: 5000
+})
+
+const allPersonas = computed(() => [...presets.value, ...customs.value])
+
 async function loadPersonas() {
   try {
     const res = await aiConfigApi.getAIPersonas()
     presets.value = res.presets || []
     customs.value = res.customs || []
+    if (!trainForm.value.persona_id) {
+      const active = [...(res.presets || []), ...(res.customs || [])].find(item => item.is_active)
+      trainForm.value.persona_id = active?.id || (res.presets?.[0]?.id ?? res.customs?.[0]?.id)
+    }
   } catch (error) {
     console.error('Load personas error:', error)
   }
@@ -294,6 +378,63 @@ async function deletePersona(persona: aiConfigApi.AIPersona) {
     if (error !== 'cancel') {
       ElMessage.error(error.response?.data?.detail || '删除失败')
     }
+  }
+}
+
+async function runTraining() {
+  if (!trainForm.value.persona_id) {
+    ElMessage.warning('请先选择目标人格')
+    return
+  }
+
+  trainingLoading.value = true
+  try {
+    trainResult.value = await aiConfigApi.trainAIPersona(trainForm.value.persona_id, {
+      contact_id: trainForm.value.contact_id,
+      scope: trainForm.value.scope,
+      max_messages: trainForm.value.max_messages,
+      rebuild: true
+    })
+    ElMessage.success('人格训练完成')
+    await loadProfile()
+  } catch (error: any) {
+    ElMessage.error(error.response?.data?.detail || '人格训练失败')
+  } finally {
+    trainingLoading.value = false
+  }
+}
+
+async function loadProfile() {
+  if (!trainForm.value.persona_id) {
+    ElMessage.warning('请先选择目标人格')
+    return
+  }
+
+  profileLoading.value = true
+  try {
+    profileData.value = await aiConfigApi.getAIPersonaProfile(trainForm.value.persona_id, trainForm.value.contact_id)
+  } catch (error: any) {
+    profileData.value = null
+    ElMessage.warning(error.response?.data?.detail || '暂无训练画像')
+  } finally {
+    profileLoading.value = false
+  }
+}
+
+async function clearProfile() {
+  if (!trainForm.value.persona_id) {
+    ElMessage.warning('请先选择目标人格')
+    return
+  }
+  profileLoading.value = true
+  try {
+    const res = await aiConfigApi.deleteAIPersonaProfile(trainForm.value.persona_id, trainForm.value.contact_id)
+    profileData.value = null
+    ElMessage.success(`已清理画像 ${res.deleted_count} 条`)
+  } catch (error: any) {
+    ElMessage.error(error.response?.data?.detail || '清理画像失败')
+  } finally {
+    profileLoading.value = false
   }
 }
 
@@ -447,5 +588,54 @@ h4 {
   margin: 16px 0 8px;
   font-size: 14px;
   color: #303133;
+}
+
+.train-panel {
+  padding: 4px 2px;
+}
+
+.train-actions {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.train-result {
+  margin-bottom: 12px;
+}
+
+.profile-preview {
+  background: #f8fafc;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.profile-line {
+  font-size: 12px;
+  color: #606266;
+  margin-bottom: 6px;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.profile-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.tag-title {
+  font-size: 12px;
+  color: #606266;
+}
+
+.tip-text {
+  margin-left: 8px;
+  font-size: 12px;
+  color: #909399;
 }
 </style>
