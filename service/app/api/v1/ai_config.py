@@ -3,14 +3,21 @@ from time import perf_counter
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ai_recommend_cache import clear_recommendation_cache
 from app.core.database import get_db
+from app.models.ai_chat_stat import AIRecommendationUsage
+from app.models.ai_call_log import AICallLog
 from app.models.ai_config import AIConfig
 from app.models.ai_persona import AIPersona
 from app.schemas.ai_config import (
+    AICallLogDeleteResponse,
+    AICallLogDetailResponse,
+    AICallLogItemResponse,
+    AICallLogListResponse,
     AIConfigCreate,
     AIConfigListResponse,
     AIConfigResponse,
@@ -29,6 +36,7 @@ from app.schemas.ai_config import (
     AIUsageDistributionResponse,
     AIUsageStats,
 )
+from app.services.ai_call_log_service import new_trace_id, write_ai_call_log
 
 router = APIRouter(tags=["AI配置"])
 
@@ -116,8 +124,14 @@ async def activate_config(config_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/configs/test", response_model=AITestResult)
-async def test_connection_new(data: AITestRequest):
-    return await _test_ai_connection(data.base_url, data.api_key, data.model)
+async def test_connection_new(data: AITestRequest, db: AsyncSession = Depends(get_db)):
+    return await _test_ai_connection(
+        data.base_url,
+        data.api_key,
+        data.model,
+        db=db,
+        scene="config_test",
+    )
 
 
 @router.post("/configs/{config_id}/test", response_model=AITestResult)
@@ -126,7 +140,15 @@ async def test_connection_saved(config_id: int, db: AsyncSession = Depends(get_d
     if not config:
         raise HTTPException(status_code=404, detail="配置不存在")
 
-    result = await _test_ai_connection(config.base_url, config.api_key, config.model)
+    result = await _test_ai_connection(
+        config.base_url,
+        config.api_key,
+        config.model,
+        db=db,
+        scene="config_test",
+        config_id=int(config.id) if config.id is not None else None,
+        provider=_provider_to_str(config.provider),
+    )
     config.last_test_at = datetime.now()
     config.last_test_result = "success" if result.success else "failed"
     await db.commit()
@@ -134,14 +156,27 @@ async def test_connection_saved(config_id: int, db: AsyncSession = Depends(get_d
 
 
 @router.post("/configs/models", response_model=AIModelsResponse)
-async def fetch_models(data: AIModelsRequest):
-    items = await _fetch_ai_models(data.base_url, data.api_key)
+async def fetch_models(data: AIModelsRequest, db: AsyncSession = Depends(get_db)):
+    items = await _fetch_ai_models(
+        data.base_url,
+        data.api_key,
+        db=db,
+        scene="fetch_models",
+    )
     return AIModelsResponse(items=items)
 
 
-async def _fetch_ai_models(base_url: str, api_key: str) -> List[str]:
+async def _fetch_ai_models(
+    base_url: str,
+    api_key: str,
+    db: Optional[AsyncSession] = None,
+    scene: str = "fetch_models",
+    config_id: Optional[int] = None,
+    provider: Optional[str] = None,
+) -> List[str]:
     base_candidates = _build_base_candidates(base_url)
     errors: List[str] = []
+    trace_id = new_trace_id()
 
     for base in base_candidates:
         url = f"{base}/models"
@@ -153,6 +188,11 @@ async def _fetch_ai_models(base_url: str, api_key: str) -> List[str]:
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                 },
+                db=db,
+                scene=scene,
+                config_id=config_id,
+                provider=provider,
+                trace_id=trace_id,
             )
             if response is None:
                 errors.append(f"{url} -> {'; '.join(request_errors) if request_errors else 'request_failed'}")
@@ -213,9 +253,18 @@ def _build_base_candidates(base_url: str) -> List[str]:
     return list(dict.fromkeys([c for c in candidates if c]))
 
 
-async def _test_ai_connection(base_url: str, api_key: str, model: str) -> AITestResult:
+async def _test_ai_connection(
+    base_url: str,
+    api_key: str,
+    model: str,
+    db: Optional[AsyncSession] = None,
+    scene: str = "config_test",
+    config_id: Optional[int] = None,
+    provider: Optional[str] = None,
+) -> AITestResult:
     started = perf_counter()
     errors: List[str] = []
+    trace_id = new_trace_id()
 
     for base in _build_base_candidates(base_url):
         url = f"{base}/chat/completions"
@@ -233,6 +282,12 @@ async def _test_ai_connection(base_url: str, api_key: str, model: str) -> AITest
                     "stream": False,
                     "max_tokens": 10,
                 },
+                db=db,
+                scene=scene,
+                config_id=config_id,
+                provider=provider,
+                model=model,
+                trace_id=trace_id,
             )
             if response is None:
                 errors.append(f"{url} -> {'; '.join(request_errors) if request_errors else 'request_failed'}")
@@ -281,6 +336,12 @@ async def _request_with_fallback(
     url: str,
     headers: Dict[str, str],
     json_body: Optional[Dict[str, Any]] = None,
+    db: Optional[AsyncSession] = None,
+    scene: str = "config_test",
+    config_id: Optional[int] = None,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    trace_id: Optional[str] = None,
 ) -> Tuple[Optional[httpx.Response], List[str]]:
     """
     网络回退顺序：
@@ -314,30 +375,112 @@ async def _request_with_fallback(
     ]
 
     network_errors: List[str] = []
+    use_trace_id = trace_id or new_trace_id()
 
-    for attempt in attempts:
+    for attempt_index, attempt in enumerate(attempts, start=1):
         label = attempt["label"]
         kwargs = attempt["kwargs"]
+        started = perf_counter()
+        request_headers = {
+            **headers,
+            "Accept": "application/json",
+            "User-Agent": "AutoWeChatV2/ai-config-check",
+        }
 
         try:
             async with httpx.AsyncClient(**kwargs) as client:
-                request_kwargs: Dict[str, Any] = {
-                    "headers": {
-                        **headers,
-                        "Accept": "application/json",
-                        "User-Agent": "AutoWeChatV2/ai-config-check",
-                    }
-                }
+                request_kwargs: Dict[str, Any] = {"headers": request_headers}
                 if json_body is not None:
                     request_kwargs["json"] = json_body
                 response = await client.request(method, url, **request_kwargs)
+
+            await write_ai_call_log(
+                db,
+                trace_id=use_trace_id,
+                scene=scene,
+                config_id=config_id,
+                provider=provider,
+                model=model,
+                url=url,
+                method=method,
+                attempt_label=label,
+                attempt_index=attempt_index,
+                request_headers_json=request_headers,
+                request_body_json=json_body,
+                response_status_code=response.status_code,
+                response_headers_json=dict(response.headers.items()),
+                response_body_text=response.text,
+                success=response.status_code < 400,
+                error_message=None if response.status_code < 400 else _extract_error_detail(response),
+                duration_ms=int((perf_counter() - started) * 1000),
+            )
             return response, network_errors
         except httpx.TimeoutException:
             network_errors.append(f"{label}=timeout")
+            await write_ai_call_log(
+                db,
+                trace_id=use_trace_id,
+                scene=scene,
+                config_id=config_id,
+                provider=provider,
+                model=model,
+                url=url,
+                method=method,
+                attempt_label=label,
+                attempt_index=attempt_index,
+                request_headers_json=request_headers,
+                request_body_json=json_body,
+                response_status_code=None,
+                response_headers_json=None,
+                response_body_text=None,
+                success=False,
+                error_message="timeout",
+                duration_ms=int((perf_counter() - started) * 1000),
+            )
         except httpx.ConnectError as exc:
             network_errors.append(f"{label}=connect_error: {exc}")
+            await write_ai_call_log(
+                db,
+                trace_id=use_trace_id,
+                scene=scene,
+                config_id=config_id,
+                provider=provider,
+                model=model,
+                url=url,
+                method=method,
+                attempt_label=label,
+                attempt_index=attempt_index,
+                request_headers_json=request_headers,
+                request_body_json=json_body,
+                response_status_code=None,
+                response_headers_json=None,
+                response_body_text=None,
+                success=False,
+                error_message=f"connect_error: {exc}",
+                duration_ms=int((perf_counter() - started) * 1000),
+            )
         except Exception as exc:
             network_errors.append(f"{label}=error: {exc}")
+            await write_ai_call_log(
+                db,
+                trace_id=use_trace_id,
+                scene=scene,
+                config_id=config_id,
+                provider=provider,
+                model=model,
+                url=url,
+                method=method,
+                attempt_label=label,
+                attempt_index=attempt_index,
+                request_headers_json=request_headers,
+                request_body_json=json_body,
+                response_status_code=None,
+                response_headers_json=None,
+                response_body_text=None,
+                success=False,
+                error_message=f"error: {exc}",
+                duration_ms=int((perf_counter() - started) * 1000),
+            )
 
     return None, network_errors
 
@@ -350,6 +493,105 @@ def _extract_error_detail(response: httpx.Response) -> str:
     except Exception:
         pass
     return response.text or "未知错误"
+
+
+def _provider_to_str(provider: Any) -> str:
+    if provider is None:
+        return ""
+    value = getattr(provider, "value", None)
+    if isinstance(value, str):
+        return value
+    if isinstance(provider, str):
+        return provider
+    return str(provider)
+
+
+@router.get("/call-logs", response_model=AICallLogListResponse)
+async def get_call_logs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    scene: Optional[str] = None,
+    success: Optional[bool] = None,
+    provider: Optional[str] = None,
+    config_id: Optional[int] = None,
+    trace_id: Optional[str] = None,
+    keyword: Optional[str] = None,
+    time_from: Optional[datetime] = None,
+    time_to: Optional[datetime] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    conditions = []
+    if scene:
+        conditions.append(AICallLog.scene == scene.strip())
+    if success is not None:
+        conditions.append(AICallLog.success.is_(success))
+    if provider:
+        conditions.append(AICallLog.provider == provider.strip())
+    if config_id is not None:
+        conditions.append(AICallLog.config_id == config_id)
+    if trace_id:
+        conditions.append(AICallLog.trace_id == trace_id.strip())
+    if time_from:
+        conditions.append(AICallLog.created_at >= time_from)
+    if time_to:
+        conditions.append(AICallLog.created_at <= time_to)
+    if keyword and keyword.strip():
+        needle = f"%{keyword.strip()}%"
+        conditions.append(
+            or_(
+                AICallLog.url.like(needle),
+                AICallLog.model.like(needle),
+                AICallLog.error_message.like(needle),
+            )
+        )
+
+    total_query = select(func.count()).select_from(AICallLog)
+    if conditions:
+        total_query = total_query.where(*conditions)
+    total = int((await db.execute(total_query)).scalar() or 0)
+
+    query = (
+        select(AICallLog)
+        .order_by(AICallLog.created_at.desc(), AICallLog.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    if conditions:
+        query = query.where(*conditions)
+
+    result = await db.execute(query)
+    items = list(result.scalars().all())
+    return AICallLogListResponse(
+        items=[AICallLogItemResponse.model_validate(item) for item in items],
+        total=total,
+    )
+
+
+@router.get("/call-logs/{log_id}", response_model=AICallLogDetailResponse)
+async def get_call_log_detail(log_id: int, db: AsyncSession = Depends(get_db)):
+    row = await db.get(AICallLog, log_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="调用记录不存在")
+    return AICallLogDetailResponse.model_validate(row)
+
+
+@router.delete("/call-logs", response_model=AICallLogDeleteResponse)
+async def delete_call_logs(
+    before: Optional[datetime] = None,
+    all: bool = False,
+    db: AsyncSession = Depends(get_db),
+):
+    if not all and before is None:
+        raise HTTPException(status_code=400, detail="请传 before，或设置 all=true")
+
+    stmt = delete(AICallLog)
+    if not all and before is not None:
+        stmt = stmt.where(AICallLog.created_at < before)
+
+    result = await db.execute(stmt)
+    await db.commit()
+    deleted_count = int(result.rowcount or 0)
+    return AICallLogDeleteResponse(success=True, deleted_count=deleted_count)
 
 
 @router.get("/personas", response_model=AIPersonaListResponse)
@@ -492,8 +734,11 @@ async def activate_persona(persona_id: int, db: AsyncSession = Depends(get_db)):
 
     await db.execute(update(AIPersona).values(is_active=False))
     persona.is_active = True
+    # 切换人格后，清理 AI 回复推荐缓存（内存 + 数据库兜底缓存）
+    clear_recommendation_cache()
+    cleared_result = await db.execute(delete(AIRecommendationUsage))
     await db.commit()
-    return {"success": True}
+    return {"success": True, "cleared_cache_count": int(cleared_result.rowcount or 0)}
 
 
 @router.get("/stats/today", response_model=AIUsageStats)

@@ -19,6 +19,7 @@ from app.models import (
     ChatArchiveChunk,
     ChatArchiveMemory,
     ChatArchiveKeyword,
+    AICallLog,
 )
 
 

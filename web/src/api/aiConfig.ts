@@ -1,11 +1,13 @@
 import request from './index'
 
+export type AIProviderValue = 'openai' | 'deepseek' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
+
 // ============== 类型定义 ==============
 
 export interface AIConfig {
   id: number
   name: string
-  provider: 'openai' | 'deepseek' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
+  provider: AIProviderValue
   base_url: string
   api_key: string
   model: string
@@ -23,7 +25,7 @@ export interface AIConfig {
 
 export interface AIConfigCreate {
   name: string
-  provider: 'openai' | 'deepseek' | 'claude' | 'doubao' | 'qwen' | 'local' | 'custom'
+  provider: AIProviderValue
   base_url: string
   api_key: string
   model: string
@@ -34,7 +36,7 @@ export interface AIConfigCreate {
 
 export interface AIConfigUpdate {
   name?: string
-  provider?: string
+  provider?: AIProviderValue
   base_url?: string
   api_key?: string
   model?: string
@@ -119,93 +121,135 @@ export interface AIUsageDistribution {
   percent: number
 }
 
+export type AICallScene = 'recommendations' | 'archive' | 'config_test' | 'fetch_models'
+
+export interface AICallLogItem {
+  id: number
+  trace_id: string
+  scene: AICallScene | string
+  config_id?: number | null
+  provider?: string | null
+  model?: string | null
+  url: string
+  method: string
+  attempt_label: string
+  attempt_index: number
+  response_status_code?: number | null
+  success: boolean
+  error_message?: string | null
+  duration_ms?: number | null
+  created_at: string
+}
+
+export interface AICallLogDetail extends AICallLogItem {
+  request_headers_json?: Record<string, any> | null
+  request_body_json?: Record<string, any> | null
+  response_headers_json?: Record<string, any> | null
+  response_body_text?: string | null
+}
+
+export interface AICallLogQuery {
+  page?: number
+  page_size?: number
+  scene?: AICallScene | string
+  success?: boolean
+  provider?: string
+  config_id?: number
+  trace_id?: string
+  keyword?: string
+  time_from?: string
+  time_to?: string
+}
+
+export interface AICallLogDeleteQuery {
+  before?: string
+  all?: boolean
+}
+
 // ============== 配置管理接口 ==============
 
-// 获取配置列表
 export async function getAIConfigs(): Promise<{ items: AIConfig[]; total: number }> {
   return request.get('/ai/configs') as Promise<{ items: AIConfig[]; total: number }>
 }
 
-// 获取单个配置
 export async function getAIConfig(id: number): Promise<AIConfig> {
   return request.get(`/ai/configs/${id}`) as Promise<AIConfig>
 }
 
-// 创建配置
 export async function createAIConfig(data: AIConfigCreate): Promise<AIConfig> {
   return request.post('/ai/configs', data) as Promise<AIConfig>
 }
 
-// 更新配置
 export async function updateAIConfig(id: number, data: AIConfigUpdate): Promise<AIConfig> {
   return request.put(`/ai/configs/${id}`, data) as Promise<AIConfig>
 }
 
-// 删除配置
 export async function deleteAIConfig(id: number): Promise<void> {
   return request.delete(`/ai/configs/${id}`) as Promise<void>
 }
 
-// 激活配置
 export async function activateAIConfig(id: number): Promise<void> {
   return request.patch(`/ai/configs/${id}/activate`) as Promise<void>
 }
 
-// 测试连接 (已保存的配置)
 export async function testAIConfig(id: number): Promise<AITestResult> {
   return request.post(`/ai/configs/${id}/test`) as Promise<AITestResult>
 }
 
-// 测试连接 (未保存的配置)
 export async function testAIConnection(data: AITestRequest): Promise<AITestResult> {
   return request.post('/ai/configs/test', data) as Promise<AITestResult>
 }
 
-// 拉取模型列表（实时）
 export async function fetchAIModels(data: AIModelsRequest): Promise<{ items: string[] }> {
   return request.post('/ai/configs/models', data) as Promise<{ items: string[] }>
 }
 
+// ============== AI 调用记录接口 ==============
+
+export async function getAICallLogs(params: AICallLogQuery): Promise<{ items: AICallLogItem[]; total: number }> {
+  return request.get('/ai/call-logs', { params }) as Promise<{ items: AICallLogItem[]; total: number }>
+}
+
+export async function getAICallLogDetail(id: number): Promise<AICallLogDetail> {
+  return request.get(`/ai/call-logs/${id}`) as Promise<AICallLogDetail>
+}
+
+export async function clearAICallLogs(params: AICallLogDeleteQuery): Promise<{ success: boolean; deleted_count: number }> {
+  return request.delete('/ai/call-logs', { params }) as Promise<{ success: boolean; deleted_count: number }>
+}
+
 // ============== 人格管理接口 ==============
 
-// 获取人格列表
 export async function getAIPersonas(): Promise<{ presets: AIPersona[]; customs: AIPersona[] }> {
   return request.get('/ai/personas') as Promise<{ presets: AIPersona[]; customs: AIPersona[] }>
 }
 
-// 创建自定义人格
 export async function createAIPersona(data: AIPersonaCreate): Promise<AIPersona> {
   return request.post('/ai/personas', data) as Promise<AIPersona>
 }
 
-// 更新自定义人格
 export async function updateAIPersona(id: number, data: AIPersonaUpdate): Promise<AIPersona> {
   return request.put(`/ai/personas/${id}`, data) as Promise<AIPersona>
 }
 
-// 删除自定义人格
 export async function deleteAIPersona(id: number): Promise<void> {
   return request.delete(`/ai/personas/${id}`) as Promise<void>
 }
 
-// 激活人格
 export async function activateAIPersona(id: number): Promise<void> {
   return request.patch(`/ai/personas/${id}/activate`) as Promise<void>
 }
 
 // ============== 使用统计接口 ==============
 
-// 获取今日统计
 export async function getAITodayStats(): Promise<AIUsageStats> {
   return request.get('/ai/stats/today') as Promise<AIUsageStats>
 }
 
-// 获取趋势数据
 export async function getAITrend(range: string = '7days'): Promise<{ data: AITrendItem[] }> {
   return request.get('/ai/stats/trend', { params: { range } }) as Promise<{ data: AITrendItem[] }>
 }
 
-// 获取功能使用分布
 export async function getAIUsageDistribution(): Promise<{ items: AIUsageDistribution[] }> {
   return request.get('/ai/stats/distribution') as Promise<{ items: AIUsageDistribution[] }>
 }
@@ -220,4 +264,4 @@ export const AI_PROVIDERS = [
   { value: 'qwen', label: '通义千问 (阿里云)', defaultUrl: 'https://dashscope.aliyuncs.com/api/v1', models: ['qwen-max', 'qwen-plus', 'qwen-turbo'] },
   { value: 'local', label: '本地模型', defaultUrl: 'http://localhost:11434/v1', models: [] },
   { value: 'custom', label: '自定义', defaultUrl: '', models: [] }
-]
+] as const

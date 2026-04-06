@@ -10,6 +10,7 @@ import httpx
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ai_recommend_cache import get_recommendation_cache, set_recommendation_cache
 from app.models import (
     AIConfig,
     AIPersona,
@@ -18,6 +19,7 @@ from app.models import (
     Message,
     WechatUser,
 )
+from app.services.ai_call_log_service import new_trace_id, write_ai_call_log
 from app.services.chat_archive_service import ChatArchiveService
 
 logger = logging.getLogger(__name__)
@@ -76,6 +78,7 @@ class AIRecommendService:
     ) -> RecommendationResult:
         style_key = self._normalize_style(style)
         limit = max(1, min(int(context_count or 10), 30))
+        prompt_key = (custom_prompt or "").strip()
 
         messages = await self._get_recent_messages(contact_id, limit)
         if not messages:
@@ -84,6 +87,44 @@ class AIRecommendService:
         latest_message = messages[-1]
         if latest_message.id is None:
             raise ValueError("Invalid latest message, please sync and retry")
+
+        cached_payload = get_recommendation_cache(
+            contact_id=contact_id,
+            latest_message_id=int(latest_message.id),
+            style=style_key,
+            custom_prompt=prompt_key,
+            context_count=limit,
+        )
+        if cached_payload:
+            return RecommendationResult(
+                recommendations=list(cached_payload.get("recommendations") or []),
+                model=str(cached_payload.get("model") or "cache"),
+                usage=dict(cached_payload.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0}),
+                recommendation_ids=[int(x) for x in (cached_payload.get("recommendation_ids") or [])],
+            )
+
+        # custom_prompt 会显著改变输出，数据库兜底缓存仅在无 custom_prompt 时启用。
+        if not prompt_key:
+            db_cached = await self._load_cached_recommendations_from_db(
+                user_id=contact_id,
+                message_id=int(latest_message.id),
+                style=style_key,
+            )
+            if db_cached:
+                set_recommendation_cache(
+                    contact_id=contact_id,
+                    latest_message_id=int(latest_message.id),
+                    style=style_key,
+                    custom_prompt=prompt_key,
+                    context_count=limit,
+                    value={
+                        "recommendations": db_cached.recommendations,
+                        "model": db_cached.model,
+                        "usage": db_cached.usage,
+                        "recommendation_ids": db_cached.recommendation_ids,
+                    },
+                )
+                return db_cached
 
         query_text = self._build_query_text(messages, custom_prompt)
         archive_context = await ChatArchiveService(self.db).build_prompt_context(
@@ -134,11 +175,87 @@ class AIRecommendService:
         )
         await self.db.commit()
 
+        set_recommendation_cache(
+            contact_id=contact_id,
+            latest_message_id=int(latest_message.id),
+            style=style_key,
+            custom_prompt=prompt_key,
+            context_count=limit,
+            value={
+                "recommendations": cleaned_recommendations,
+                "model": model_name,
+                "usage": usage,
+                "recommendation_ids": recommendation_ids,
+            },
+        )
+
         return RecommendationResult(
             recommendations=cleaned_recommendations,
             model=model_name,
             usage=usage,
             recommendation_ids=recommendation_ids,
+        )
+
+    async def _load_cached_recommendations_from_db(
+        self,
+        user_id: int,
+        message_id: int,
+        style: str,
+    ) -> Optional[RecommendationResult]:
+        usage_result = await self.db.execute(
+            select(AIRecommendationUsage)
+            .where(
+                AIRecommendationUsage.user_id == user_id,
+                AIRecommendationUsage.message_id == message_id,
+                AIRecommendationUsage.style == style,
+            )
+            .order_by(desc(AIRecommendationUsage.generated_at), desc(AIRecommendationUsage.id))
+            .limit(1)
+        )
+        usage_row = usage_result.scalar_one_or_none()
+        if not usage_row:
+            return None
+
+        raw_recs = usage_row.recommendations if isinstance(usage_row.recommendations, list) else []
+        recommendations = [str(item).strip() for item in raw_recs if str(item).strip()]
+        if not recommendations:
+            return None
+
+        rows_result = await self.db.execute(
+            select(AIRecommendation)
+            .where(
+                AIRecommendation.user_id == user_id,
+                AIRecommendation.message_id == message_id,
+            )
+            .order_by(desc(AIRecommendation.id))
+            .limit(max(20, len(recommendations) * 5))
+        )
+        rec_rows = list(rows_result.scalars().all())
+        if not rec_rows:
+            return None
+
+        # 通过文案匹配最近一批记录，尽量保持 recommendation_ids 可用于“采纳”接口。
+        id_map: Dict[str, List[int]] = {}
+        model_name = "cached-db"
+        for row in rec_rows:
+            text = (row.recommendation or "").strip()
+            if not text:
+                continue
+            if row.model:
+                model_name = row.model
+            id_map.setdefault(text, []).append(int(row.id))
+
+        selected_ids: List[int] = []
+        for text in recommendations:
+            candidates = id_map.get(text) or []
+            if candidates:
+                selected_ids.append(int(candidates.pop(0)))
+
+        return RecommendationResult(
+            recommendations=recommendations[:3],
+            model=model_name,
+            usage={"prompt_tokens": 0, "completion_tokens": 0},
+            recommendation_ids=selected_ids,
         )
 
     async def accept_recommendation(self, recommendation_id: int, selected_index: int) -> Dict[str, Any]:
@@ -232,9 +349,11 @@ class AIRecommendService:
     ) -> Tuple[List[str], str, Dict[str, int]]:
         started = perf_counter()
         errors: List[str] = []
+        trace_id = new_trace_id()
 
         system_prompt = self._build_system_prompt(style, custom_prompt, persona)
         user_prompt = self._build_user_prompt(messages, archive_context)
+        provider_name = self._provider_to_str(config.provider)
 
         for base in self._build_base_candidates(config.base_url):
             url = f"{base}/chat/completions"
@@ -256,6 +375,11 @@ class AIRecommendService:
                     "stream": False,
                 },
                 timeout_seconds=float(config.timeout or 30),
+                scene="recommendations",
+                config_id=int(config.id) if config.id is not None else None,
+                provider=provider_name,
+                model=config.model,
+                trace_id=trace_id,
             )
 
             if response is None:
@@ -496,6 +620,11 @@ class AIRecommendService:
         headers: Dict[str, str],
         json_body: Optional[Dict[str, Any]] = None,
         timeout_seconds: float = 30.0,
+        scene: str = "recommendations",
+        config_id: Optional[int] = None,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        trace_id: Optional[str] = None,
     ) -> Tuple[Optional[httpx.Response], List[str]]:
         attempts = [
             {
@@ -522,28 +651,111 @@ class AIRecommendService:
             },
         ]
         network_errors: List[str] = []
-        for attempt in attempts:
+        use_trace_id = trace_id or new_trace_id()
+        for attempt_index, attempt in enumerate(attempts, start=1):
             label = attempt["label"]
             kwargs = attempt["kwargs"]
+            started = perf_counter()
+            request_headers = {
+                **headers,
+                "Accept": "application/json",
+                "User-Agent": "AutoWeChatV2/ai-recommend",
+            }
             try:
                 async with httpx.AsyncClient(**kwargs) as client:
                     request_kwargs: Dict[str, Any] = {
-                        "headers": {
-                            **headers,
-                            "Accept": "application/json",
-                            "User-Agent": "AutoWeChatV2/ai-recommend",
-                        }
+                        "headers": request_headers
                     }
                     if json_body is not None:
                         request_kwargs["json"] = json_body
                     response = await client.request(method, url, **request_kwargs)
+                    await write_ai_call_log(
+                        self.db,
+                        trace_id=use_trace_id,
+                        scene=scene,
+                        config_id=config_id,
+                        provider=provider,
+                        model=model,
+                        url=url,
+                        method=method,
+                        attempt_label=label,
+                        attempt_index=attempt_index,
+                        request_headers_json=request_headers,
+                        request_body_json=json_body,
+                        response_status_code=response.status_code,
+                        response_headers_json=dict(response.headers.items()),
+                        response_body_text=response.text,
+                        success=response.status_code < 400,
+                        error_message=None if response.status_code < 400 else self._extract_error_detail(response),
+                        duration_ms=int((perf_counter() - started) * 1000),
+                    )
                     return response, network_errors
             except httpx.TimeoutException:
                 network_errors.append(f"{label}=timeout")
+                await write_ai_call_log(
+                    self.db,
+                    trace_id=use_trace_id,
+                    scene=scene,
+                    config_id=config_id,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                    method=method,
+                    attempt_label=label,
+                    attempt_index=attempt_index,
+                    request_headers_json=request_headers,
+                    request_body_json=json_body,
+                    response_status_code=None,
+                    response_headers_json=None,
+                    response_body_text=None,
+                    success=False,
+                    error_message="timeout",
+                    duration_ms=int((perf_counter() - started) * 1000),
+                )
             except httpx.ConnectError as exc:
                 network_errors.append(f"{label}=connect_error: {exc}")
+                await write_ai_call_log(
+                    self.db,
+                    trace_id=use_trace_id,
+                    scene=scene,
+                    config_id=config_id,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                    method=method,
+                    attempt_label=label,
+                    attempt_index=attempt_index,
+                    request_headers_json=request_headers,
+                    request_body_json=json_body,
+                    response_status_code=None,
+                    response_headers_json=None,
+                    response_body_text=None,
+                    success=False,
+                    error_message=f"connect_error: {exc}",
+                    duration_ms=int((perf_counter() - started) * 1000),
+                )
             except Exception as exc:
                 network_errors.append(f"{label}=error: {exc}")
+                await write_ai_call_log(
+                    self.db,
+                    trace_id=use_trace_id,
+                    scene=scene,
+                    config_id=config_id,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                    method=method,
+                    attempt_label=label,
+                    attempt_index=attempt_index,
+                    request_headers_json=request_headers,
+                    request_body_json=json_body,
+                    response_status_code=None,
+                    response_headers_json=None,
+                    response_body_text=None,
+                    success=False,
+                    error_message=f"error: {exc}",
+                    duration_ms=int((perf_counter() - started) * 1000),
+                )
         return None, network_errors
 
     def _build_base_candidates(self, base_url: str) -> List[str]:

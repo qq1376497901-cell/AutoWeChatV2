@@ -12,6 +12,7 @@ from app.core.chatroom_cache import (
     set_chatroom_name_map,
 )
 from app.core.database import get_db
+from app.core.session_ai_status_cache import bump_session_stats_by_message
 from app.models import Message, WechatUser
 from app.schemas.ai import SessionAIStatusResponse
 from app.schemas.session import SessionListResponse, SessionResponse, SessionSyncResponse
@@ -309,6 +310,7 @@ async def incremental_sync_sessions(db: AsyncSession = Depends(get_db)):
                     msg_time=msg_time,
                 )
                 db.add(new_msg)
+                bump_session_stats_by_message(db_session.id, msg_time)
                 synced_messages += 1
 
         except Exception as e:

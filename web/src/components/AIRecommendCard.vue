@@ -38,20 +38,24 @@
       <el-empty v-if="recommendations.length === 0 && !loading" description="暂无推荐" :image-size="60" class="small-empty" />
     </div>
 
-    <div class="style-selector">
-      <span class="label">回复风格:</span>
-      <el-radio-group v-model="selectedStyle" size="small" @change="handleStyleChange">
-        <el-radio-button value="formal">正式</el-radio-button>
-        <el-radio-button value="friendly">友好</el-radio-button>
-        <el-radio-button value="concise">简洁</el-radio-button>
-        <el-radio-button value="humorous">幽默</el-radio-button>
-      </el-radio-group>
-      <el-button text size="small" @click="showCustomPromptDialog">
-        自定义...
-      </el-button>
+    <div class="persona-manager">
+      <div class="persona-info">
+        <span class="label">当前人格:</span>
+        <el-tag size="small" type="success">
+          {{ activePersonaDisplay }}
+        </el-tag>
+      </div>
+      <div class="persona-actions">
+        <el-button text size="small" @click="showPersonaDialog = true">
+          人格管理
+        </el-button>
+        <el-button text size="small" @click="showCustomPromptDialog">
+          自定义要求...
+        </el-button>
+      </div>
     </div>
 
-    <el-dialog v-model="showCustomPrompt" title="自定义回复风格" width="450px">
+    <el-dialog v-model="showCustomPrompt" title="自定义回复要求" width="450px">
       <el-form label-width="80px">
         <el-form-item label="提示词">
           <el-input
@@ -110,15 +114,20 @@
         <el-button @click="showMemoryDialog = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <AIPersonaDialog v-model:visible="showPersonaDialog" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { MagicStick, Refresh, DocumentCopy } from '@element-plus/icons-vue'
 import * as aiApi from '@/api/ai'
+import * as aiConfigApi from '@/api/aiConfig'
 import type { ArchiveKeywordItem, ArchiveMemoryResponse } from '@/api/ai'
+import type { AIPersona } from '@/api/aiConfig'
+import AIPersonaDialog from '@/components/AIPersonaDialog.vue'
 
 const props = defineProps<{
   contactId: number
@@ -133,21 +142,37 @@ const archiveLoading = ref(false)
 const memoryLoading = ref(false)
 const recommendations = ref<string[]>([])
 const recommendationIds = ref<number[]>([])
-const selectedStyle = ref<'formal' | 'friendly' | 'concise' | 'humorous'>('friendly')
 const showCustomPrompt = ref(false)
 const customPrompt = ref('')
+const showPersonaDialog = ref(false)
+const activePersona = ref<AIPersona | null>(null)
 
 const showMemoryDialog = ref(false)
 const memoryData = ref<ArchiveMemoryResponse | null>(null)
 const memoryKeywords = ref<ArchiveKeywordItem[]>([])
 
+const activePersonaDisplay = computed(() => {
+  const persona = activePersona.value
+  if (!persona) return '默认人格'
+  const icon = persona.icon?.trim() || '🤖'
+  return `${icon} ${persona.name}`
+})
+
 watch(() => props.contactId, (newId) => {
   if (newId) {
     memoryData.value = null
     memoryKeywords.value = []
+    void loadActivePersona()
     void loadRecommendations()
   }
 }, { immediate: true })
+
+watch(showPersonaDialog, (visible, previous) => {
+  if (!visible && previous) {
+    void loadActivePersona()
+    void loadRecommendations()
+  }
+})
 
 async function loadRecommendations() {
   if (!props.contactId) return
@@ -156,7 +181,6 @@ async function loadRecommendations() {
   try {
     const res = await aiApi.generateRecommendations({
       contact_id: props.contactId,
-      style: selectedStyle.value,
       custom_prompt: customPrompt.value || undefined,
       context_count: 10
     })
@@ -217,9 +241,15 @@ async function refreshRecommendations() {
   ElMessage.success('已刷新推荐')
 }
 
-function handleStyleChange() {
-  customPrompt.value = ''
-  void loadRecommendations()
+async function loadActivePersona() {
+  try {
+    const res = await aiConfigApi.getAIPersonas()
+    const all = [...(res.presets || []), ...(res.customs || [])]
+    activePersona.value = all.find(item => item.is_active) || null
+  } catch (error) {
+    console.error('Load active persona error:', error)
+    activePersona.value = null
+  }
 }
 
 function copyRecommendation(text: string, index: number) {
@@ -353,12 +383,25 @@ function formatDateTime(dateStr?: string) {
   word-break: break-word;
 }
 
-.style-selector {
+.persona-manager {
   display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+.persona-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.persona-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .label {

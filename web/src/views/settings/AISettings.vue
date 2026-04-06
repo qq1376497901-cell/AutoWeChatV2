@@ -1,6 +1,5 @@
 <template>
   <div class="ai-settings">
-    <!-- 当前激活配置 -->
     <el-card class="active-config-card" v-if="activeConfig">
       <template #header>
         <div class="card-header">
@@ -18,12 +17,11 @@
             <el-tag type="success" size="small">已激活</el-tag>
           </div>
           <div class="config-detail">
-            模型: {{ activeConfig.model }} |
-            服务商: {{ getProviderLabel(activeConfig.provider) }}
+            模型: {{ activeConfig.model }} | 服务商: {{ getProviderLabel(activeConfig.provider) }}
           </div>
           <div class="config-stats">
-            <span>今日调用: {{ todayStats?.total_calls || 0 }}次</span>
-            <span>Token消耗: {{ todayStats?.total_tokens || 0 }}</span>
+            <span>今日调用: {{ todayStats?.total_calls || 0 }} 次</span>
+            <span>Token 消耗: {{ todayStats?.total_tokens || 0 }}</span>
           </div>
         </div>
         <div class="config-actions">
@@ -34,7 +32,6 @@
       </div>
     </el-card>
 
-    <!-- 配置列表 -->
     <el-card class="config-list-card">
       <template #header>
         <div class="card-header">
@@ -46,7 +43,7 @@
         </div>
       </template>
 
-      <el-table :data="configs" v-loading="loading" empty-text="暂无AI配置">
+      <el-table :data="configs" v-loading="loading" empty-text="暂无 AI 配置">
         <el-table-column label="名称" min-width="150">
           <template #default="{ row }">
             <div class="config-name-cell">
@@ -55,51 +52,52 @@
             </div>
           </template>
         </el-table-column>
+
         <el-table-column label="服务商" prop="provider" width="120">
           <template #default="{ row }">
             {{ getProviderLabel(row.provider) }}
           </template>
         </el-table-column>
+
         <el-table-column label="模型" prop="model" min-width="150" />
+
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.last_test_result === 'success' ? 'success' : row.last_test_result === 'failed' ? 'danger' : 'info'" size="small">
+            <el-tag
+              :type="row.last_test_result === 'success' ? 'success' : row.last_test_result === 'failed' ? 'danger' : 'info'"
+              size="small"
+            >
               {{ row.last_test_result === 'success' ? '正常' : row.last_test_result === 'failed' ? '异常' : '未测试' }}
             </el-tag>
           </template>
         </el-table-column>
+
         <el-table-column label="调用次数" width="100" align="right">
           <template #default="{ row }">
             {{ row.total_calls }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button-group>
-              <el-button v-if="!row.is_active" size="small" @click="activateConfig(row.id)">
-                激活
-              </el-button>
+              <el-button v-if="!row.is_active" size="small" @click="activateConfig(row.id)">激活</el-button>
               <el-button size="small" @click="openEditDialog(row)">编辑</el-button>
-              <el-button size="small" @click="testConnection(row.id)" :loading="testingId === row.id">
-                测试
-              </el-button>
-              <el-button size="small" type="danger" @click="deleteConfig(row)" :disabled="row.is_active">
-                删除
-              </el-button>
+              <el-button size="small" @click="testConnection(row.id)" :loading="testingId === row.id">测试</el-button>
+              <el-button size="small" type="danger" @click="deleteConfig(row)" :disabled="row.is_active">删除</el-button>
             </el-button-group>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <!-- 快捷操作 -->
     <div class="quick-actions">
       <el-card shadow="hover" class="action-card" @click="showPersonaDialog = true">
         <div class="action-content">
           <el-icon :size="24"><User /></el-icon>
           <span>人格管理</span>
         </div>
-        <div class="action-desc">配置AI回复的人格和风格</div>
+        <div class="action-desc">配置 AI 回复的人格和风格</div>
       </el-card>
 
       <el-card shadow="hover" class="action-card" @click="showStatsDialog = true">
@@ -107,30 +105,31 @@
           <el-icon :size="24"><DataLine /></el-icon>
           <span>使用统计</span>
         </div>
-        <div class="action-desc">查看API调用和Token消耗</div>
+        <div class="action-desc">查看 API 调用与 Token 消耗</div>
+      </el-card>
+
+      <el-card shadow="hover" class="action-card" @click="showCallLogsDialog = true">
+        <div class="action-content">
+          <el-icon :size="24"><Document /></el-icon>
+          <span>调用记录</span>
+        </div>
+        <div class="action-desc">调试查看请求与响应明细</div>
       </el-card>
     </div>
 
-    <!-- 配置编辑弹窗 -->
-    <AIConfigDialog
-      v-model:visible="showConfigDialog"
-      :config="editingConfig"
-      @saved="loadConfigs"
-    />
-
-    <!-- 人格管理弹窗 -->
+    <AIConfigDialog v-model:visible="showConfigDialog" :config="editingConfig" @saved="loadConfigs" />
     <AIPersonaDialog v-model:visible="showPersonaDialog" />
-
-    <!-- 使用统计弹窗 -->
     <AIStatsDialog v-model:visible="showStatsDialog" />
+    <AICallLogsDialog v-model:visible="showCallLogsDialog" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Check, Plus, Cpu, User, DataLine } from '@element-plus/icons-vue'
+import { Check, Cpu, DataLine, Document, Plus, User } from '@element-plus/icons-vue'
 import * as aiConfigApi from '@/api/aiConfig'
+import AICallLogsDialog from '@/components/AICallLogsDialog.vue'
 import AIConfigDialog from '@/components/AIConfigDialog.vue'
 import AIPersonaDialog from '@/components/AIPersonaDialog.vue'
 import AIStatsDialog from '@/components/AIStatsDialog.vue'
@@ -143,6 +142,7 @@ const testingId = ref<number | null>(null)
 const showConfigDialog = ref(false)
 const showPersonaDialog = ref(false)
 const showStatsDialog = ref(false)
+const showCallLogsDialog = ref(false)
 const editingConfig = ref<aiConfigApi.AIConfig | null>(null)
 
 const activeConfig = computed(() => configs.value.find(c => c.is_active))
@@ -216,11 +216,7 @@ async function deleteConfig(config: aiConfigApi.AIConfig) {
   }
 
   try {
-    await ElMessageBox.confirm(
-      `确定要删除配置 "${config.name}" 吗？`,
-      '确认删除',
-      { type: 'warning' }
-    )
+    await ElMessageBox.confirm(`确定要删除配置 "${config.name}" 吗？`, '确认删除', { type: 'warning' })
     await aiConfigApi.deleteAIConfig(config.id)
     ElMessage.success('删除成功')
     await loadConfigs()
@@ -237,7 +233,6 @@ function openAddDialog() {
 }
 
 function openEditDialog(config: aiConfigApi.AIConfig) {
-  // 传副本，避免多次编辑同一对象时引用不变导致子组件监听不触发
   editingConfig.value = { ...config }
   showConfigDialog.value = true
 }
@@ -313,7 +308,7 @@ onMounted(() => {
 
 .quick-actions {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 16px;
 }
 
@@ -339,5 +334,11 @@ onMounted(() => {
   margin-top: 8px;
   font-size: 13px;
   color: #909399;
+}
+
+@media (max-width: 1200px) {
+  .quick-actions {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

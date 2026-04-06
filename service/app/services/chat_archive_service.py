@@ -3,6 +3,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from time import perf_counter
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -17,6 +18,7 @@ from app.models import (
     Message,
     WechatUser,
 )
+from app.services.ai_call_log_service import new_trace_id, write_ai_call_log
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +333,8 @@ class ChatArchiveService:
             "summary, keywords, facts, todos, preferences, mood."
             "keywords should be 5-12 items. summary should be under 120 chars."
         )
+        trace_id = new_trace_id()
+        provider_name = self._provider_to_str(config.provider)
 
         user_lines = ["Messages in chronological order:"]
         for msg in messages:
@@ -363,6 +367,11 @@ class ChatArchiveService:
                     "stream": False,
                 },
                 timeout_seconds=float(config.timeout or 30),
+                scene="archive",
+                config_id=int(config.id) if config.id is not None else None,
+                provider=provider_name,
+                model=config.model,
+                trace_id=trace_id,
             )
 
             if response is None:
@@ -618,6 +627,11 @@ class ChatArchiveService:
         headers: Dict[str, str],
         json_body: Optional[Dict[str, Any]] = None,
         timeout_seconds: float = 30.0,
+        scene: str = "archive",
+        config_id: Optional[int] = None,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        trace_id: Optional[str] = None,
     ) -> Tuple[Optional[httpx.Response], List[str]]:
         attempts = [
             {
@@ -645,29 +659,126 @@ class ChatArchiveService:
         ]
 
         network_errors: List[str] = []
-        for attempt in attempts:
+        use_trace_id = trace_id or new_trace_id()
+        for attempt_index, attempt in enumerate(attempts, start=1):
             label = attempt["label"]
             kwargs = attempt["kwargs"]
+            started = perf_counter()
+            request_headers = {
+                **headers,
+                "Accept": "application/json",
+                "User-Agent": "AutoWeChatV2/chat-archive",
+            }
             try:
                 async with httpx.AsyncClient(**kwargs) as client:
                     request_kwargs: Dict[str, Any] = {
-                        "headers": {
-                            **headers,
-                            "Accept": "application/json",
-                            "User-Agent": "AutoWeChatV2/chat-archive",
-                        }
+                        "headers": request_headers
                     }
                     if json_body is not None:
                         request_kwargs["json"] = json_body
                     response = await client.request(method, url, **request_kwargs)
+                    duration_ms = int((perf_counter() - started) * 1000)
+                    await write_ai_call_log(
+                        self.db,
+                        trace_id=use_trace_id,
+                        scene=scene,
+                        config_id=config_id,
+                        provider=provider,
+                        model=model,
+                        url=url,
+                        method=method,
+                        attempt_label=label,
+                        attempt_index=attempt_index,
+                        request_headers_json=request_headers,
+                        request_body_json=json_body,
+                        response_status_code=response.status_code,
+                        response_headers_json=dict(response.headers.items()),
+                        response_body_text=response.text,
+                        success=response.status_code < 400,
+                        error_message=None if response.status_code < 400 else self._extract_error_detail(response),
+                        duration_ms=duration_ms,
+                    )
                     return response, network_errors
             except httpx.TimeoutException:
                 network_errors.append(f"{label}=timeout")
+                duration_ms = int((perf_counter() - started) * 1000)
+                await write_ai_call_log(
+                    self.db,
+                    trace_id=use_trace_id,
+                    scene=scene,
+                    config_id=config_id,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                    method=method,
+                    attempt_label=label,
+                    attempt_index=attempt_index,
+                    request_headers_json=request_headers,
+                    request_body_json=json_body,
+                    response_status_code=None,
+                    response_headers_json=None,
+                    response_body_text=None,
+                    success=False,
+                    error_message="timeout",
+                    duration_ms=duration_ms,
+                )
             except httpx.ConnectError as exc:
                 network_errors.append(f"{label}=connect_error: {exc}")
+                duration_ms = int((perf_counter() - started) * 1000)
+                await write_ai_call_log(
+                    self.db,
+                    trace_id=use_trace_id,
+                    scene=scene,
+                    config_id=config_id,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                    method=method,
+                    attempt_label=label,
+                    attempt_index=attempt_index,
+                    request_headers_json=request_headers,
+                    request_body_json=json_body,
+                    response_status_code=None,
+                    response_headers_json=None,
+                    response_body_text=None,
+                    success=False,
+                    error_message=f"connect_error: {exc}",
+                    duration_ms=duration_ms,
+                )
             except Exception as exc:
                 network_errors.append(f"{label}=error: {exc}")
+                duration_ms = int((perf_counter() - started) * 1000)
+                await write_ai_call_log(
+                    self.db,
+                    trace_id=use_trace_id,
+                    scene=scene,
+                    config_id=config_id,
+                    provider=provider,
+                    model=model,
+                    url=url,
+                    method=method,
+                    attempt_label=label,
+                    attempt_index=attempt_index,
+                    request_headers_json=request_headers,
+                    request_body_json=json_body,
+                    response_status_code=None,
+                    response_headers_json=None,
+                    response_body_text=None,
+                    success=False,
+                    error_message=f"error: {exc}",
+                    duration_ms=duration_ms,
+                )
         return None, network_errors
+
+    def _provider_to_str(self, provider: Any) -> str:
+        if provider is None:
+            return ""
+        value = getattr(provider, "value", None)
+        if isinstance(value, str):
+            return value
+        if isinstance(provider, str):
+            return provider
+        return str(provider)
 
     def _build_base_candidates(self, base_url: str) -> List[str]:
         base = (base_url or "").strip().rstrip("/")

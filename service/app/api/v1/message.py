@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import httpx
 
 from app.core.database import get_db
+from app.core.session_ai_status_cache import bump_session_stats_by_message
 from app.models import WechatUser, Message
 from app.schemas.message import (
     MessageResponse,
@@ -149,6 +150,7 @@ async def sync_messages(
             msg_time=msg_time
         )
         db.add(new_msg)
+        bump_session_stats_by_message(contact.id, msg_time)
         synced_count += 1
 
     await db.commit()
@@ -228,6 +230,7 @@ async def sync_all_recent_messages(
                     msg_time=msg_time
                 )
                 db.add(new_msg)
+                bump_session_stats_by_message(contact.id, msg_time)
                 total_synced += 1
 
         except Exception as e:

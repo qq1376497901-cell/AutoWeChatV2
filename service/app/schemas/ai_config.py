@@ -1,7 +1,8 @@
-from pydantic import BaseModel
-from typing import Optional, List
 from datetime import datetime
 from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel
 
 
 class AIProviderEnum(str, Enum):
@@ -14,7 +15,7 @@ class AIProviderEnum(str, Enum):
     CUSTOM = "custom"
 
 
-# ============== AI配置 ==============
+# ============== AI 配置 ==============
 
 class AIConfigBase(BaseModel):
     name: str
@@ -90,6 +91,46 @@ class AIModelsRequest(BaseModel):
 
 class AIModelsResponse(BaseModel):
     items: List[str]
+
+
+# ============== AI 调用记录 ==============
+
+class AICallLogItemResponse(BaseModel):
+    id: int
+    trace_id: str
+    scene: str
+    config_id: Optional[int] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    url: str
+    method: str
+    attempt_label: str
+    attempt_index: int
+    response_status_code: Optional[int] = None
+    success: bool
+    error_message: Optional[str] = None
+    duration_ms: Optional[int] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AICallLogDetailResponse(AICallLogItemResponse):
+    request_headers_json: Optional[Dict[str, Any]] = None
+    request_body_json: Optional[Dict[str, Any]] = None
+    response_headers_json: Optional[Dict[str, Any]] = None
+    response_body_text: Optional[str] = None
+
+
+class AICallLogListResponse(BaseModel):
+    items: List[AICallLogItemResponse]
+    total: int
+
+
+class AICallLogDeleteResponse(BaseModel):
+    success: bool
+    deleted_count: int
 
 
 # ============== 人格配置 ==============

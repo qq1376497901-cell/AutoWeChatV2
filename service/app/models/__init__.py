@@ -13,6 +13,7 @@ from .system_config import SystemConfig
 from .chat_archive_chunk import ChatArchiveChunk
 from .chat_archive_memory import ChatArchiveMemory
 from .chat_archive_keyword import ChatArchiveKeyword
+from .ai_call_log import AICallLog
 
 __all__ = [
     "WechatUser",
@@ -31,4 +32,5 @@ __all__ = [
     "ChatArchiveChunk",
     "ChatArchiveMemory",
     "ChatArchiveKeyword",
+    "AICallLog",
 ]
