@@ -69,6 +69,12 @@ class AIRecommendService:
         ],
     }
 
+    HARD_BLOCK_PATTERNS: List[str] = [
+        r"(?:验证码|verification code|one-time code)",
+        r"(?:密码|password)",
+        r"(?:银行卡|bank card|credit card)",
+    ]
+
     def __init__(self, db: AsyncSession):
         self.db = db
 
@@ -101,6 +107,9 @@ class AIRecommendService:
             persona_id=int(persona.id) if persona and persona.id is not None else None,
         )
         profile_version = int(persona_profile.profile_version or 0) if persona_profile else 0
+        profile_summary = self._normalize_profile_summary(
+            persona_profile.summary_json if persona_profile and isinstance(persona_profile.summary_json, dict) else {}
+        )
         style_cache_key = f"{style_key}|{mode_key}"
 
         cached_payload = get_recommendation_cache(
@@ -173,12 +182,18 @@ class AIRecommendService:
                     style=style_key,
                     custom_prompt=custom_prompt,
                     persona=persona,
-                    persona_profile=persona_profile,
+                    profile_summary=profile_summary,
                     archive_context=archive_context,
+                    candidate_count=candidate_limit,
                 )
             except Exception as exc:
                 logger.exception("Generate recommendations via model failed: %s", exc)
-                recommendations = self._build_fallback_recommendations(style_key, messages, custom_prompt)
+                recommendations = self._build_fallback_recommendations(
+                    style=style_key,
+                    messages=messages,
+                    custom_prompt=custom_prompt,
+                    limit_count=candidate_limit,
+                )
                 model_name = f"fallback:{config.model}"
                 usage = {"prompt_tokens": 0, "completion_tokens": 0}
             finally:
@@ -186,11 +201,22 @@ class AIRecommendService:
                 config.total_calls = int(config.total_calls or 0) + 1
                 config.total_tokens = int(config.total_tokens or 0) + token_total
         else:
-            recommendations = self._build_fallback_recommendations(style_key, messages, custom_prompt)
+            recommendations = self._build_fallback_recommendations(
+                style=style_key,
+                messages=messages,
+                custom_prompt=custom_prompt,
+                limit_count=candidate_limit,
+            )
 
         cleaned_recommendations = self._normalize_recommendations(
             recommendations,
             style_key,
+            limit_count=candidate_limit,
+        )
+        cleaned_recommendations = self._apply_profile_rules(
+            recommendations=cleaned_recommendations,
+            profile_summary=profile_summary,
+            style=style_key,
             limit_count=candidate_limit,
         )
         recommendation_ids = await self._save_recommendations(
@@ -422,15 +448,26 @@ class AIRecommendService:
         style: str,
         custom_prompt: Optional[str],
         persona: Optional[AIPersona],
-        persona_profile: Optional[AIPersonaProfile],
+        profile_summary: Dict[str, Any],
         archive_context: str,
+        candidate_count: int,
     ) -> Tuple[List[str], str, Dict[str, int]]:
         started = perf_counter()
         errors: List[str] = []
         trace_id = new_trace_id()
 
-        system_prompt = self._build_system_prompt(style, custom_prompt, persona, persona_profile)
-        user_prompt = self._build_user_prompt(messages, archive_context)
+        system_prompt = self._build_system_prompt(
+            style=style,
+            custom_prompt=custom_prompt,
+            persona=persona,
+            profile_summary=profile_summary,
+            candidate_count=candidate_count,
+        )
+        user_prompt = self._build_user_prompt(
+            messages=messages,
+            archive_context=archive_context,
+            candidate_count=candidate_count,
+        )
         provider_name = self._provider_to_str(config.provider)
 
         for base in self._build_base_candidates(config.base_url):
@@ -476,7 +513,13 @@ class AIRecommendService:
             payload = response.json() if response.content else {}
             content = self._extract_content_from_chat_completions(payload)
             recommendations = self._parse_recommendations(content)
-            cleaned = self._normalize_recommendations(recommendations, style)
+            cleaned = self._normalize_recommendations(recommendations, style, limit_count=candidate_count)
+            cleaned = self._apply_profile_rules(
+                recommendations=cleaned,
+                profile_summary=profile_summary,
+                style=style,
+                limit_count=candidate_count,
+            )
 
             usage_payload = payload.get("usage") if isinstance(payload, dict) else {}
             usage = {
@@ -553,45 +596,91 @@ class AIRecommendService:
         style: str,
         custom_prompt: Optional[str],
         persona: Optional[AIPersona],
-        persona_profile: Optional[AIPersonaProfile],
+        profile_summary: Dict[str, Any],
+        candidate_count: int,
     ) -> str:
-        lines = [
+        sections: List[str] = []
+        output_count = max(1, min(int(candidate_count or 3), 5))
+
+        safety_lines = [
             "You are a WeChat reply assistant.",
-            f"Style: {self.STYLE_HINTS.get(style, self.STYLE_HINTS['friendly'])}",
-            "Output exactly 3 candidate replies.",
+            "Safety hard rules:",
+            "- Do not output account password, verification code, or bank card related text.",
+            "- Avoid overpromising and avoid fabricating facts not in context.",
+            "- Keep replies directly sendable and concise.",
+        ]
+        sections.append("\n".join(safety_lines))
+
+        persona_lines = [f"Base style: {self.STYLE_HINTS.get(style, self.STYLE_HINTS['friendly'])}"]
+        if persona:
+            persona_lines.append(f"Persona name: {persona.name}")
+            persona_lines.append(f"Persona description: {persona.description}")
+            if persona.tone_examples:
+                persona_lines.append("Tone examples: " + "; ".join([str(x) for x in persona.tone_examples[:3]]))
+            if persona.do_list:
+                persona_lines.append("Do: " + "; ".join([str(x) for x in persona.do_list[:5]]))
+            if persona.dont_list:
+                persona_lines.append("Avoid: " + "; ".join([str(x) for x in persona.dont_list[:5]]))
+
+        style_profile = profile_summary.get("persona_layers", {}).get("layer2_style", {})
+        tone = style_profile.get("tone") or profile_summary.get("legacy", {}).get("tone")
+        if isinstance(tone, str) and tone.strip():
+            persona_lines.append(f"Learned tone profile: {tone.strip()}")
+        opening = self._extract_list_strings(
+            style_profile.get("opening_phrases") or profile_summary.get("legacy", {}).get("opening_phrases"),
+            limit=5,
+        )
+        if opening:
+            persona_lines.append("Preferred openings: " + "; ".join(opening))
+        ending = self._extract_list_strings(
+            style_profile.get("ending_phrases") or profile_summary.get("legacy", {}).get("ending_phrases"),
+            limit=5,
+        )
+        if ending:
+            persona_lines.append("Preferred endings: " + "; ".join(ending))
+        avg_len = style_profile.get("avg_length") or profile_summary.get("legacy", {}).get("avg_length")
+        if isinstance(avg_len, (int, float)) and avg_len > 0:
+            persona_lines.append(f"Preferred average length: {int(avg_len)} characters")
+        sections.append("\n".join(persona_lines))
+
+        memory_profile = profile_summary.get("memory_profile", {})
+        memory_lines: List[str] = []
+        topics = self._extract_list_strings(memory_profile.get("ongoing_topics"), limit=6)
+        if topics:
+            memory_lines.append("Ongoing topics: " + "; ".join(topics))
+        preferences = self._extract_list_strings(memory_profile.get("preferences"), limit=6)
+        if preferences:
+            memory_lines.append("Preferences: " + "; ".join(preferences))
+        highlights = self._extract_list_strings(memory_profile.get("highlights"), limit=3)
+        if highlights:
+            memory_lines.append("Recent highlights: " + "; ".join(highlights))
+        if memory_lines:
+            sections.append("\n".join(memory_lines))
+
+        correction_lines: List[str] = []
+        for item in profile_summary.get("corrections", [])[:8]:
+            if not isinstance(item, dict):
+                continue
+            rule = str(item.get("new_value") or item.get("instruction") or "").strip()
+            if rule:
+                correction_lines.append(f"- {rule}")
+        if correction_lines:
+            sections.append("Recent correction rules:\n" + "\n".join(correction_lines))
+
+        task_lines = [
+            f"Output exactly {output_count} candidate replies.",
             "Each reply should be 15-80 characters and directly sendable.",
             "Avoid explanations and avoid repeating the same wording.",
         ]
-        if persona:
-            lines.append(f"Persona name: {persona.name}")
-            lines.append(f"Persona description: {persona.description}")
-            if persona.tone_examples:
-                lines.append("Tone examples: " + "; ".join([str(x) for x in persona.tone_examples[:3]]))
-            if persona.do_list:
-                lines.append("Do: " + "; ".join([str(x) for x in persona.do_list[:5]]))
-            if persona.dont_list:
-                lines.append("Avoid: " + "; ".join([str(x) for x in persona.dont_list[:5]]))
-        if persona_profile and isinstance(persona_profile.summary_json, dict):
-            profile_summary = persona_profile.summary_json
-            tone = profile_summary.get("tone")
-            if isinstance(tone, str) and tone.strip():
-                lines.append(f"Learned tone profile: {tone.strip()}")
-            opening = profile_summary.get("opening_phrases")
-            if isinstance(opening, list) and opening:
-                lines.append("Preferred openings: " + "; ".join([str(x) for x in opening[:5]]))
-            ending = profile_summary.get("ending_phrases")
-            if isinstance(ending, list) and ending:
-                lines.append("Preferred endings: " + "; ".join([str(x) for x in ending[:5]]))
-            avg_len = profile_summary.get("avg_length")
-            if isinstance(avg_len, (int, float)):
-                lines.append(f"Preferred average length: {int(avg_len)} characters")
         if custom_prompt:
-            lines.append(f"Extra requirement: {custom_prompt.strip()}")
+            task_lines.append(f"Extra requirement: {custom_prompt.strip()}")
+        json_example = ", ".join(['"..."' for _ in range(output_count)])
+        task_lines.append('Return strict JSON: {"recommendations": [' + json_example + "]}")
+        sections.append("\n".join(task_lines))
 
-        lines.append('Return strict JSON: {"recommendations": ["...", "...", "..."]}')
-        return "\n".join(lines)
+        return "\n\n".join([section for section in sections if section.strip()])
 
-    def _build_user_prompt(self, messages: List[Message], archive_context: str) -> str:
+    def _build_user_prompt(self, messages: List[Message], archive_context: str, candidate_count: int) -> str:
         lines = ["Recent messages in chronological order:"]
         for msg in messages:
             role = "ME" if msg.is_self else "OTHER"
@@ -604,7 +693,9 @@ class AIRecommendService:
             lines.append("\nRelated long-term archive context:")
             lines.append(archive_context)
 
-        lines.append("Now provide 3 best replies for the latest OTHER message.")
+        lines.append(
+            f"Now provide {max(1, min(int(candidate_count or 3), 5))} best replies for the latest OTHER message."
+        )
         return "\n".join(lines)
 
     def _build_fallback_recommendations(
@@ -612,6 +703,7 @@ class AIRecommendService:
         style: str,
         messages: List[Message],
         custom_prompt: Optional[str],
+        limit_count: int = 3,
     ) -> List[str]:
         base = list(self.STYLE_FALLBACKS.get(style, self.STYLE_FALLBACKS["friendly"]))
         latest_other = None
@@ -627,7 +719,15 @@ class AIRecommendService:
             focus = re.sub(r"\s+", " ", latest_other)[:24]
             base[0] = f"Got it, you mentioned '{focus}', I will confirm and reply soon."
 
-        return base[:3]
+        target_count = max(1, min(int(limit_count or 3), 5))
+        if len(base) < target_count:
+            seed = self.STYLE_FALLBACKS.get("friendly", [])
+            for item in seed:
+                if item not in base:
+                    base.append(item)
+                if len(base) >= target_count:
+                    break
+        return base[:target_count]
 
     def _normalize_recommendations(self, items: List[str], style: str, limit_count: int = 3) -> List[str]:
         cleaned: List[str] = []
@@ -660,6 +760,125 @@ class AIRecommendService:
                     break
 
         return cleaned[:target_count]
+
+    def _normalize_profile_summary(self, summary_json: Dict[str, Any]) -> Dict[str, Any]:
+        src = summary_json if isinstance(summary_json, dict) else {}
+        persona_layers = src.get("persona_layers") if isinstance(src.get("persona_layers"), dict) else {}
+        memory_profile = src.get("memory_profile") if isinstance(src.get("memory_profile"), dict) else {}
+        corrections = src.get("corrections") if isinstance(src.get("corrections"), list) else []
+        return {
+            "version": int(src.get("version") or 1),
+            "persona_layers": {
+                "layer0_hard_rules": persona_layers.get("layer0_hard_rules")
+                if isinstance(persona_layers.get("layer0_hard_rules"), list)
+                else [],
+                "layer1_identity": persona_layers.get("layer1_identity")
+                if isinstance(persona_layers.get("layer1_identity"), dict)
+                else {},
+                "layer2_style": persona_layers.get("layer2_style")
+                if isinstance(persona_layers.get("layer2_style"), dict)
+                else {},
+                "layer3_emotion": persona_layers.get("layer3_emotion")
+                if isinstance(persona_layers.get("layer3_emotion"), dict)
+                else {},
+                "layer4_relationship_behavior": persona_layers.get("layer4_relationship_behavior")
+                if isinstance(persona_layers.get("layer4_relationship_behavior"), dict)
+                else {},
+            },
+            "memory_profile": {
+                "timeline": memory_profile.get("timeline") if isinstance(memory_profile.get("timeline"), list) else [],
+                "ongoing_topics": memory_profile.get("ongoing_topics")
+                if isinstance(memory_profile.get("ongoing_topics"), list)
+                else [],
+                "preferences": memory_profile.get("preferences")
+                if isinstance(memory_profile.get("preferences"), list)
+                else [],
+                "conflict_patterns": memory_profile.get("conflict_patterns")
+                if isinstance(memory_profile.get("conflict_patterns"), list)
+                else [],
+                "highlights": memory_profile.get("highlights")
+                if isinstance(memory_profile.get("highlights"), list)
+                else [],
+            },
+            "corrections": [item for item in corrections if isinstance(item, dict)],
+            "legacy": {
+                "tone": src.get("tone"),
+                "avg_length": src.get("avg_length"),
+                "opening_phrases": src.get("opening_phrases"),
+                "ending_phrases": src.get("ending_phrases"),
+                "emoji_preference": src.get("emoji_preference"),
+            },
+        }
+
+    def _extract_list_strings(self, value: Any, limit: int = 5) -> List[str]:
+        if not isinstance(value, list):
+            return []
+        items = [str(item).strip() for item in value if str(item).strip()]
+        return items[: max(1, int(limit or 5))]
+
+    def _apply_profile_rules(
+        self,
+        recommendations: List[str],
+        profile_summary: Dict[str, Any],
+        style: str,
+        limit_count: int,
+    ) -> List[str]:
+        target_count = max(1, min(int(limit_count or 3), 5))
+        if not recommendations:
+            return self._build_fallback_recommendations(
+                style=style,
+                messages=[],
+                custom_prompt=None,
+                limit_count=target_count,
+            )
+
+        denied_phrases: List[str] = []
+        hard_rules = profile_summary.get("persona_layers", {}).get("layer0_hard_rules", [])
+        for item in hard_rules:
+            if isinstance(item, str) and item.strip():
+                denied_phrases.append(item.strip())
+            elif isinstance(item, dict):
+                deny = item.get("deny") or item.get("forbid") or item.get("avoid")
+                if isinstance(deny, str) and deny.strip():
+                    denied_phrases.append(deny.strip())
+                if isinstance(deny, list):
+                    denied_phrases.extend(self._extract_list_strings(deny, limit=20))
+
+        for item in profile_summary.get("corrections", []):
+            if not isinstance(item, dict):
+                continue
+            field_path = str(item.get("field_path") or "")
+            if "forbid" in field_path or "avoid" in field_path:
+                denied_phrases.extend(self._extract_list_strings(item.get("new_value"), limit=20))
+
+        filtered: List[str] = []
+        for text in recommendations:
+            content = (text or "").strip()
+            if not content:
+                continue
+            if any(phrase and phrase in content for phrase in denied_phrases):
+                continue
+            if any(re.search(pattern, content, re.I) for pattern in self.HARD_BLOCK_PATTERNS):
+                continue
+            filtered.append(content)
+            if len(filtered) >= target_count:
+                break
+
+        if len(filtered) < target_count:
+            fallback = self._build_fallback_recommendations(
+                style=style,
+                messages=[],
+                custom_prompt=None,
+                limit_count=target_count,
+            )
+            existing = set(filtered)
+            for item in fallback:
+                if item not in existing:
+                    filtered.append(item)
+                    existing.add(item)
+                if len(filtered) >= target_count:
+                    break
+        return filtered[:target_count]
 
     def _extract_content_from_chat_completions(self, payload: Any) -> str:
         if not isinstance(payload, dict):

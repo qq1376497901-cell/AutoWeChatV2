@@ -124,21 +124,53 @@
             <div class="profile-line">
               <span>版本：v{{ profileData.profile_version }}</span>
               <span>样本：{{ profileData.source_message_count }} 条</span>
-              <span>更新时间：{{ profileData.updated_at }}</span>
+              <span>对话对：{{ profileData.sample_pairs }} 对</span>
+              <span>更新时间：{{ formatDateTime(profileData.updated_at) }}</span>
             </div>
-            <div class="profile-line" v-if="profileData.summary?.tone">
-              语气：{{ profileData.summary.tone }}
+            <div class="profile-line" v-if="profileView.tone">
+              语气：{{ profileView.tone }}
             </div>
-            <div class="profile-line" v-if="profileData.summary?.avg_length !== undefined">
-              平均长度：{{ profileData.summary.avg_length }}
+            <div class="profile-line" v-if="profileView.avgLength !== null">
+              平均长度：{{ profileView.avgLength }}
             </div>
-            <div class="profile-tags" v-if="profileData.summary?.opening_phrases?.length">
+            <div class="profile-tags" v-if="profileView.openingPhrases.length">
               <span class="tag-title">高频开场：</span>
-              <el-tag v-for="item in profileData.summary.opening_phrases" :key="item" size="small">{{ item }}</el-tag>
+              <el-tag v-for="item in profileView.openingPhrases" :key="item" size="small">{{ item }}</el-tag>
             </div>
-            <div class="profile-tags" v-if="profileData.summary?.ending_phrases?.length">
+            <div class="profile-tags" v-if="profileView.endingPhrases.length">
               <span class="tag-title">高频结尾：</span>
-              <el-tag v-for="item in profileData.summary.ending_phrases" :key="item" size="small" type="success">{{ item }}</el-tag>
+              <el-tag v-for="item in profileView.endingPhrases" :key="item" size="small" type="success">{{ item }}</el-tag>
+            </div>
+            <div class="profile-tags" v-if="profileView.commonPhrases.length">
+              <span class="tag-title">常用短语：</span>
+              <el-tag v-for="item in profileView.commonPhrases" :key="item" size="small" type="warning">{{ item }}</el-tag>
+            </div>
+            <div class="profile-tags" v-if="profileView.ongoingTopics.length">
+              <span class="tag-title">持续话题：</span>
+              <el-tag v-for="item in profileView.ongoingTopics" :key="item" size="small" type="info">{{ item }}</el-tag>
+            </div>
+            <div class="profile-tags" v-if="profileView.preferences.length">
+              <span class="tag-title">偏好：</span>
+              <el-tag v-for="item in profileView.preferences" :key="item" size="small" type="danger">{{ item }}</el-tag>
+            </div>
+            <div class="profile-tags" v-if="profileView.corrections.length">
+              <span class="tag-title">纠偏规则：</span>
+              <el-tag v-for="item in profileView.corrections" :key="item" size="small">{{ item }}</el-tag>
+            </div>
+            <div class="profile-tags" v-if="profileView.conflictCandidates.length">
+              <span class="tag-title">潜在冲突：</span>
+              <el-tag v-for="item in profileView.conflictCandidates" :key="item" size="small" type="danger">{{ item }}</el-tag>
+            </div>
+            <div class="profile-empty" v-if="!hasProfileHighlights">
+              当前画像为结构化数据，未提取到可视化摘要字段，可展开下方 JSON 查看完整内容。
+            </div>
+            <el-collapse class="profile-raw">
+              <el-collapse-item title="查看原始画像 JSON" name="raw-json">
+                <pre class="profile-json">{{ profileJson }}</pre>
+              </el-collapse-item>
+            </el-collapse>
+            <div class="profile-line" v-if="profileView.evidenceLastMessageId !== null">
+              增量边界消息ID：{{ profileView.evidenceLastMessageId }}
             </div>
           </div>
         </div>
@@ -278,6 +310,100 @@ const trainForm = ref({
 })
 
 const allPersonas = computed(() => [...presets.value, ...customs.value])
+const profileView = computed(() => {
+  const summary = profileData.value?.summary || {}
+  const personaLayers = isRecord(summary.persona_layers) ? summary.persona_layers : {}
+  const styleLayer = isRecord(personaLayers.layer2_style) ? personaLayers.layer2_style : {}
+  const memoryProfile = isRecord(summary.memory_profile) ? summary.memory_profile : {}
+  const legacy = isRecord(summary.legacy) ? summary.legacy : {}
+  const evidence = isRecord(summary.evidence) ? summary.evidence : {}
+
+  const corrections = toStringList(summary.corrections, 8).concat(
+    (Array.isArray(summary.corrections) ? summary.corrections : [])
+      .map(item => {
+        if (!isRecord(item)) return ''
+        const text = String(item.new_value ?? item.instruction ?? '').trim()
+        if (text) return text
+        const field = String(item.field_path ?? '').trim()
+        return field ? `${field} 已修正` : ''
+      })
+      .filter(Boolean)
+      .slice(0, 8)
+  )
+
+  return {
+    tone: pickText(styleLayer.tone, summary.tone, legacy.tone),
+    avgLength: pickNumber(styleLayer.avg_length, summary.avg_length, legacy.avg_length),
+    openingPhrases: toStringList(styleLayer.opening_phrases, 8).length
+      ? toStringList(styleLayer.opening_phrases, 8)
+      : toStringList(summary.opening_phrases, 8),
+    endingPhrases: toStringList(styleLayer.ending_phrases, 8).length
+      ? toStringList(styleLayer.ending_phrases, 8)
+      : toStringList(summary.ending_phrases, 8),
+    commonPhrases: toStringList(styleLayer.common_phrases, 10),
+    ongoingTopics: toStringList(memoryProfile.ongoing_topics, 10),
+    preferences: toStringList(memoryProfile.preferences, 10),
+    corrections: Array.from(new Set(corrections)),
+    conflictCandidates: toStringList(summary.conflict_candidates, 10),
+    evidenceLastMessageId: pickNumber(evidence.last_message_id)
+  }
+})
+
+const hasProfileHighlights = computed(() => {
+  const view = profileView.value
+  return Boolean(
+    view.tone ||
+      view.avgLength !== null ||
+      view.openingPhrases.length ||
+      view.endingPhrases.length ||
+      view.commonPhrases.length ||
+      view.ongoingTopics.length ||
+      view.preferences.length ||
+      view.corrections.length ||
+      view.conflictCandidates.length
+  )
+})
+
+const profileJson = computed(() => {
+  const summary = profileData.value?.summary
+  if (!summary) return '{}'
+  try {
+    return JSON.stringify(summary, null, 2)
+  } catch {
+    return String(summary)
+  }
+})
+
+function isRecord(value: any): value is Record<string, any> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function toStringList(value: any, limit = 10): string[] {
+  if (!Array.isArray(value)) return []
+  const items = value.map(item => String(item).trim()).filter(Boolean)
+  return Array.from(new Set(items)).slice(0, limit)
+}
+
+function pickText(...values: any[]): string {
+  for (const value of values) {
+    const text = String(value ?? '').trim()
+    if (text) return text
+  }
+  return ''
+}
+
+function pickNumber(...values: any[]): number | null {
+  for (const value of values) {
+    const num = Number(value)
+    if (Number.isFinite(num)) return num
+  }
+  return null
+}
+
+function formatDateTime(value?: string): string {
+  if (!value) return '-'
+  return value.replace('T', ' ').replace('Z', '')
+}
 
 async function loadPersonas() {
   try {
@@ -626,6 +752,28 @@ h4 {
   gap: 6px;
   margin-top: 6px;
   flex-wrap: wrap;
+}
+
+.profile-empty {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.profile-raw {
+  margin-top: 8px;
+}
+
+.profile-json {
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .tag-title {

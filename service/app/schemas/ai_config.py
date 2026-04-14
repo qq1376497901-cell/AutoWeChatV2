@@ -192,6 +192,29 @@ class AIPersonaTrainResponse(BaseModel):
     profile_version: int
     processed_messages: int
     sample_pairs: int
+    incremental: Optional[bool] = None
+    last_message_id: Optional[int] = None
+    conflict_candidates: Optional[List[str]] = None
+    applied_corrections: Optional[int] = None
+    updated_at: datetime
+
+
+class AIPersonaCorrectionRequest(BaseModel):
+    contact_id: Optional[int] = None
+    scope: Optional[str] = "persona"  # persona|memory
+    field_path: str
+    old_value: Optional[Any] = None
+    new_value: Any
+    source_text: Optional[str] = None
+
+
+class AIPersonaCorrectionResponse(BaseModel):
+    success: bool
+    persona_id: int
+    contact_id: Optional[int] = None
+    profile_version: int
+    corrections_count: int
+    correction: Dict[str, Any]
     updated_at: datetime
 
 

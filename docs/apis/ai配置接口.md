@@ -68,9 +68,21 @@
   "profile_version": 3,
   "processed_messages": 3188,
   "sample_pairs": 1260,
+  "incremental": true,
+  "last_message_id": 998877,
+  "conflict_candidates": ["tone: 友好稳重 -> 热情积极"],
+  "applied_corrections": 2,
   "updated_at": "2026-04-07T11:00:00"
 }
 ```
+
+说明（新增）：
+
+- `rebuild=false` 时按画像中的 `evidence.last_message_id` 进行增量训练。
+- `incremental`：本次是否按增量模式执行。
+- `last_message_id`：本次训练处理到的消息上界。
+- `conflict_candidates`：增量 merge 发现的潜在风格冲突提示。
+- `applied_corrections`：当前画像中已生效的纠偏条数。
 
 #### 3.2 获取人格训练画像
 
@@ -97,14 +109,54 @@
 }
 ```
 
-#### 3.3 清理人格训练画像
+#### 3.3 写入纠偏规则
+
+- 方法：`POST`
+- 路径：`/api/v1/ai/personas/{persona_id}/corrections`
+- 作用：把用户反馈写入 `summary_json.corrections`，并按 `field_path` 同步回写到画像字段，下一轮推荐立即生效。
+
+请求示例：
+
+```json
+{
+  "contact_id": 123,
+  "scope": "persona",
+  "field_path": "persona_layers.layer2_style.tone",
+  "old_value": "友好稳重",
+  "new_value": "更口语、简短，不要太正式",
+  "source_text": "太正式了，不像我平时说话"
+}
+```
+
+响应示例：
+
+```json
+{
+  "success": true,
+  "persona_id": 7,
+  "contact_id": 123,
+  "profile_version": 4,
+  "corrections_count": 3,
+  "correction": {
+    "scope": "persona",
+    "field_path": "persona_layers.layer2_style.tone",
+    "old_value": "友好稳重",
+    "new_value": "更口语、简短，不要太正式",
+    "source_text": "太正式了，不像我平时说话",
+    "created_at": "2026-04-12T10:23:00"
+  },
+  "updated_at": "2026-04-12T10:23:00"
+}
+```
+
+#### 3.4 清理人格训练画像
 
 - 方法：`DELETE`
 - 路径：`/api/v1/ai/personas/{persona_id}/profile`
 - Query：`contact_id?`
 - 作用：删除训练画像并回退到人格基础描述。
 
-#### 3.4 人格训练与推荐链路关系
+#### 3.5 人格训练与推荐链路关系
 
 1. 推荐/代聊调用时读取激活人格。
 2. 若命中该人格训练画像，优先使用画像约束生成。

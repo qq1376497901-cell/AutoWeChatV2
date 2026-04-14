@@ -111,6 +111,10 @@ export interface AIPersonaTrainResponse {
   profile_version: number
   processed_messages: number
   sample_pairs: number
+  incremental?: boolean
+  last_message_id?: number
+  conflict_candidates?: string[]
+  applied_corrections?: number
   updated_at: string
 }
 

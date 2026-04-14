@@ -2,7 +2,7 @@
 
 - 总览：`docs/项目总览.md`
 - 启动说明：`docs/启动说明.md`
-- 一体化方案：`docs/AI代聊与训练方案设计.md`
+- 训练与回复生成优化方案：`docs/AI训练与回复生成优化方案（参考ex-skill-main）.md`
 - 数据库：`docs/数据库表结构设计.md`
 - 接口逻辑：`docs/接口逻辑设计.md`
 - 页面文档：`docs/pages/`

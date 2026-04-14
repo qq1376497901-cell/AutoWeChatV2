@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, and_
-from sqlalchemy.orm import selectinload
+from sqlalchemy import insert, select, func
 from typing import Optional
 from datetime import datetime, timedelta
 import httpx
@@ -109,49 +108,13 @@ async def sync_messages(
         )
 
     synced_count = 0
-    for msg in chatlog:
-        wechat_seq = msg.get("seq") or msg.get("id")
-        if not wechat_seq:
-            continue
-
-        # 检查消息是否已存在
-        existing_query = select(Message).where(Message.wechat_seq == wechat_seq)
-        existing_result = await db.execute(existing_query)
-        if existing_result.scalar_one_or_none():
-            continue
-
-        # 解析消息时间
-        msg_time = None
-        if msg.get("time"):
-            try:
-                # 处理 ISO 格式时间
-                time_str = msg["time"].replace("+08:00", "")
-                msg_time = datetime.fromisoformat(time_str)
-            except (ValueError, TypeError):
-                pass
-
-        if not msg_time:
-            continue
-
-        # 创建消息记录
-        new_msg = Message(
-            wechat_seq=wechat_seq,
-            wechat_msg_id=msg.get("id"),
-            talker_id=contact.id,
-            talker_wxid=msg.get("talker", request.talker_wxid),
-            is_chatroom=msg.get("isChatRoom", False),
-            sender_wxid=msg.get("sender"),
-            sender_name=msg.get("senderName"),
-            is_self=msg.get("isSelf", False),
-            msg_type=msg.get("type", 1),
-            sub_type=msg.get("subType", 0),
-            content=msg.get("content"),
-            is_read=msg.get("isSelf", False),  # 自己发的消息标记为已读
-            msg_time=msg_time
-        )
-        db.add(new_msg)
-        bump_session_stats_by_message(contact.id, msg_time)
-        synced_count += 1
+    prepared_rows = _prepare_message_rows(chatlog, contact.id, request.talker_wxid)
+    new_rows = await _filter_new_rows(db, prepared_rows)
+    if new_rows:
+        await db.execute(insert(Message), new_rows)
+        for row in new_rows:
+            bump_session_stats_by_message(contact.id, row["msg_time"])
+        synced_count = len(new_rows)
 
     await db.commit()
 
@@ -190,48 +153,13 @@ async def sync_all_recent_messages(
                 time_end=time_end,
                 limit=100
             )
-
-            for msg in chatlog:
-                wechat_seq = msg.get("seq") or msg.get("id")
-                if not wechat_seq:
-                    continue
-
-                # 检查消息是否已存在
-                existing_query = select(Message).where(Message.wechat_seq == wechat_seq)
-                existing_result = await db.execute(existing_query)
-                if existing_result.scalar_one_or_none():
-                    continue
-
-                # 解析消息时间
-                msg_time = None
-                if msg.get("time"):
-                    try:
-                        time_str = msg["time"].replace("+08:00", "")
-                        msg_time = datetime.fromisoformat(time_str)
-                    except (ValueError, TypeError):
-                        pass
-
-                if not msg_time:
-                    continue
-
-                new_msg = Message(
-                    wechat_seq=wechat_seq,
-                    wechat_msg_id=msg.get("id"),
-                    talker_id=contact.id,
-                    talker_wxid=msg.get("talker", contact.user_name),
-                    is_chatroom=msg.get("isChatRoom", False),
-                    sender_wxid=msg.get("sender"),
-                    sender_name=msg.get("senderName"),
-                    is_self=msg.get("isSelf", False),
-                    msg_type=msg.get("type", 1),
-                    sub_type=msg.get("subType", 0),
-                    content=msg.get("content"),
-                    is_read=msg.get("isSelf", False),
-                    msg_time=msg_time
-                )
-                db.add(new_msg)
-                bump_session_stats_by_message(contact.id, msg_time)
-                total_synced += 1
+            prepared_rows = _prepare_message_rows(chatlog, contact.id, contact.user_name)
+            new_rows = await _filter_new_rows(db, prepared_rows)
+            if new_rows:
+                await db.execute(insert(Message), new_rows)
+                for row in new_rows:
+                    bump_session_stats_by_message(contact.id, row["msg_time"])
+                total_synced += len(new_rows)
 
         except Exception as e:
             errors.append(f"{contact.nick_name or contact.user_name}: {str(e)}")
@@ -244,3 +172,86 @@ async def sync_all_recent_messages(
         "contacts_synced": len(contacts) - len(errors),
         "errors": errors
     }
+
+
+def _normalize_wechat_seq(raw_seq: Optional[object]) -> Optional[int]:
+    if raw_seq is None:
+        return None
+    if isinstance(raw_seq, bool):
+        return None
+    if isinstance(raw_seq, int):
+        return raw_seq
+    text = str(raw_seq).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _parse_msg_time(raw_time: Optional[str]) -> Optional[datetime]:
+    if not raw_time:
+        return None
+    try:
+        # 微信接口常见时间格式包含 +08:00；历史代码中按本地无时区时间落库，保持兼容
+        time_str = str(raw_time).replace("+08:00", "")
+        return datetime.fromisoformat(time_str)
+    except (ValueError, TypeError):
+        return None
+
+
+def _prepare_message_rows(chatlog: list, talker_id: int, default_talker_wxid: str) -> list[dict]:
+    rows: list[dict] = []
+    seen_seq: set[int] = set()
+    for msg in chatlog:
+        if not isinstance(msg, dict):
+            continue
+        wechat_seq = _normalize_wechat_seq(msg.get("seq") or msg.get("id"))
+        if wechat_seq is None or wechat_seq in seen_seq:
+            continue
+        msg_time = _parse_msg_time(msg.get("time"))
+        if msg_time is None:
+            continue
+        seen_seq.add(wechat_seq)
+        rows.append(
+            {
+                "wechat_seq": wechat_seq,
+                "wechat_msg_id": _normalize_wechat_seq(msg.get("id")),
+                "talker_id": talker_id,
+                "talker_wxid": str(msg.get("talker") or default_talker_wxid),
+                "is_chatroom": bool(msg.get("isChatRoom", False)),
+                "sender_wxid": msg.get("sender"),
+                "sender_name": msg.get("senderName"),
+                "is_self": bool(msg.get("isSelf", False)),
+                "msg_type": _safe_int(msg.get("type"), 1),
+                "sub_type": _safe_int(msg.get("subType"), 0),
+                "content": msg.get("content"),
+                "is_read": bool(msg.get("isSelf", False)),
+                "msg_time": msg_time,
+            }
+        )
+    return rows
+
+
+async def _filter_new_rows(db: AsyncSession, rows: list[dict]) -> list[dict]:
+    if not rows:
+        return []
+    seq_values = [int(row["wechat_seq"]) for row in rows if row.get("wechat_seq") is not None]
+    if not seq_values:
+        return []
+    existing_set: set[int] = set()
+    chunk_size = 500
+    for idx in range(0, len(seq_values), chunk_size):
+        chunk = seq_values[idx : idx + chunk_size]
+        existing_query = select(Message.wechat_seq).where(Message.wechat_seq.in_(chunk))
+        existing_result = await db.execute(existing_query)
+        existing_set.update(int(item) for item in existing_result.scalars().all() if item is not None)
+    return [row for row in rows if int(row["wechat_seq"]) not in existing_set]
+
+
+def _safe_int(value: object, default: int) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
