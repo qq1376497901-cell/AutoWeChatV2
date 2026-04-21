@@ -26,6 +26,7 @@ export interface SessionSyncResponse {
 
 export interface SessionListParams {
   keyword?: string
+  exclude_official?: boolean
 }
 
 export interface IncrementalSyncResponse {
@@ -40,7 +41,12 @@ export interface IncrementalSyncResponse {
  * 获取会话列表
  */
 export async function getSessions(params?: SessionListParams): Promise<SessionListResponse> {
-  return request.get('/sessions', { params })
+  return request.get('/sessions', {
+    params: {
+      exclude_official: true,
+      ...(params || {})
+    }
+  })
 }
 
 /**

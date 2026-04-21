@@ -1,35 +1,34 @@
-# AI训练与回复生成优化方案（参考 ex-skill-main）
+# AI训练与回复生成优化方案（Java 后端版）
 
 ## 1. 目标
 
-基于 `Z:\python_project\ex-skill-main` 的训练思路，优化当前 AutoWeChatV2 的两条主链路：
+基于现有 AutoWeChatV2 的能力，优化两条主链路：
 
-1. 人格训练链路（`/api/v1/ai/personas/{persona_id}/train`）
-2. 回复生成链路（`/api/v1/ai/recommendations`）
+1. 人格训练链路：`/api/v1/ai/personas/{personaId}/train`
+2. 回复生成链路：`/api/v1/ai/recommendations`
 
-核心原则：从“单层统计画像”升级为“人格（Persona）+记忆（Memory）双通道驱动”，并支持增量进化与纠偏闭环。
+核心原则：从“单层统计画像”升级为“Persona（行为规则）+ Memory（事实记忆）双通道驱动”，并支持增量进化与纠偏闭环。
 
 ---
 
-## 2. 参考方法提炼（来自 ex-skill-main）
+## 2. 设计要点（参考 ex-skill 思路）
 
-可直接迁移的关键机制：
+可迁移的关键机制：
 
 1. 双层结构
 - Part A：Relationship Memory（事实记忆）
 - Part B：Persona（行为规则）
 
 2. 回复生成顺序
-- 先由 Persona 决定“会怎么回”
-- 再由 Memory 补充“回什么细节更真实”
+- 先由 Persona 决定“怎么说”
+- 再由 Memory 补充“说什么细节更真实”
 
 3. 增量进化
-- 新材料追加时 merge，不覆盖历史结论
-- 发生冲突时显式标注，待人工确认
+- 新材料进入时 merge，不覆盖历史结论
+- 出现冲突时保留冲突候选，待人工确认
 
 4. 纠偏机制
-- 用户说“这不像我/ta不会这么说”后，立即记录并修正
-- 修正后下一轮回复立即生效
+- 用户反馈“这不像我/ta 不会这么说”后，立即记录并参与下一轮生成
 
 5. 会话摘要回灌
 - 每轮会话结束生成 summary
@@ -37,48 +36,57 @@
 
 ---
 
-## 3. 当前实现现状（AutoWeChatV2）
+## 3. 当前问题（与语言无关）
 
-### 3.1 训练侧
+### 3.1 训练链路问题
 
-当前 `train_persona` 主要对“我方历史消息”做统计，输出字段集中在：
+当前画像字段主要集中在 `tone`、`avg_length`、`opening_phrases`、`ending_phrases`、`emoji_preference`，存在以下不足：
 
-- `tone`
-- `avg_length`
-- `opening_phrases`
-- `ending_phrases`
-- `emoji_preference`
+1. 粒度偏浅：缺少情绪模式、冲突处理、关系边界等可执行规则
+2. 通道未分离：事实记忆与人格行为混在一层
+3. 缺少增量 merge：新训练结果容易覆盖历史结论
+4. 缺少纠偏沉淀：用户否定意见没有结构化进入 profile
 
-问题：
+### 3.2 回复生成问题
 
-1. 粒度偏浅：缺少情感模式、冲突模式、边界偏好等可执行行为规则。
-2. 无双通道：没有区分“事实记忆”与“人格行为”。
-3. 无增量语义 merge：新版训练基本覆盖旧 summary，难以保留演化轨迹。
-4. 无纠偏闭环：用户对候选回复的否定意见没有结构化沉淀到 profile。
-
-### 3.2 回复生成侧
-
-当前 `AIRecommendService` 已具备：
-
-- 最近消息上下文
-- 归档记忆检索（`ChatArchiveService`）
-- 人格与训练画像注入
-- 缓存、风控打分与降级模板
-
-问题：
-
-1. Prompt 层级不清晰：人格硬约束、软偏好、上下文事实混合在同一层。
-2. 候选生成规则偏固定：系统提示写死“输出3条”，与 `candidate_count` 的灵活性不完全一致。
-3. 训练画像字段少：即使注入 profile，也难显著改变“像谁说话”的稳定性。
-4. 缺少“纠偏优先级”：用户最近的纠偏意见不会优先覆盖旧习惯。
+1. Prompt 层级不清：硬约束、软偏好、事实上下文混合
+2. 候选生成规则偏固定：`candidate_count` 未完全动态一致
+3. 画像信息不足：难以稳定体现“像谁在说话”
+4. 纠偏优先级不够：最新纠偏不能优先覆盖旧习惯
 
 ---
 
-## 4. 优化后总体架构
+## 4. Java 后端目标架构
 
-### 4.1 训练输出从单摘要升级为双通道
+### 4.1 技术栈建议
 
-在 `AIPersonaProfile.summary_json` 中采用以下结构：
+1. `Java 21` + `Spring Boot 3.x`
+2. Web 层：`spring-boot-starter-web`
+3. 校验层：`spring-boot-starter-validation`
+4. 持久层：`MyBatis-Plus`（或 `Spring Data JPA`）
+5. 缓存：`Redis`
+6. 异步任务：`Spring Events` / `MQ (Kafka/RabbitMQ)`
+7. 可观测性：`Micrometer + Prometheus + Grafana`
+
+### 4.2 分层与职责
+
+1. `controller`：参数校验、协议转换、返回结构统一
+2. `application`：编排训练/生成流程
+3. `domain`：Persona、Memory、Correction 的核心规则
+4. `infrastructure`：数据库、缓存、LLM Client、向量检索适配
+
+### 4.3 Python 到 Java 的职责映射
+
+1. `ai_config.py` -> `AiConfigController` + `PersonaTrainingApplicationService`
+2. `ai_recommend_service.py` -> `AiRecommendationApplicationService`
+3. `chat_archive_service.py` -> `ChatArchiveDomainService`
+4. `schemas/*.py` -> `dto/request` + `dto/response` + `domain/model`
+
+---
+
+## 5. 数据结构升级（summary_json v2）
+
+在 `ai_persona_profile.summary_json` 中使用以下结构：
 
 ```json
 {
@@ -108,182 +116,163 @@
 
 说明：
 
-1. `persona_layers` 对齐 ex-skill 的 5 层行为规则。
-2. `memory_profile` 承载关系事实、长期偏好、冲突剧本。
-3. `corrections` 存最近纠偏记录，生成时优先级最高。
-4. `last_message_id` 为增量训练提供边界。
+1. `persona_layers` 存放行为规则
+2. `memory_profile` 存放关系事实与长期偏好
+3. `corrections` 存放最近纠偏记录，生成时优先级最高
+4. `last_message_id` 支持增量训练边界
 
-### 4.2 训练流程升级
+可选新增表（推荐）：`ai_persona_corrections`
 
-#### 阶段 A：样本构建
+1. 字段：`id, persona_id, contact_id, scope, field_path, old_value, new_value, source_text, created_at`
+2. 价值：可审计、可回滚、可统计高频纠偏点
 
-从“只看我方单句”改为“对话对样本”：
+---
 
-- 输入：`OTHER -> ME` 相邻回合对
-- 提取：回复时延、语气迁移、冲突应对、开场与收尾习惯
+## 6. 训练流程升级（Java 实施版）
 
-#### 阶段 B：双路分析
+### 阶段 A：样本构建
+
+从“只看我方单句”升级为“对话对样本”：
+
+1. 输入：`OTHER -> ME` 相邻回合
+2. 提取：回复时延、语气迁移、冲突应对、开场与收尾习惯
+
+### 阶段 B：双路分析
 
 1. Persona 分析（行为规则）
-- 说话风格（长度、口头禅、emoji、标点）
-- 情感模式（生气/敷衍/安抚）
+- 长度、口头禅、emoji、标点风格
+- 情绪表达模式（安抚、推进、拒绝、确认）
 - 关系行为（主动频率、边界、和好方式）
 
 2. Memory 分析（事实记忆）
 - 持续话题、偏好、近期事件、未闭环事项
-- 与 `ChatArchiveMemory` 合并，形成可检索摘要
+- 与归档记忆合并，形成可检索摘要
 
-#### 阶段 C：增量 merge
+### 阶段 C：增量 merge
 
-训练时支持 `rebuild=false`：
+当 `rebuild=false` 时：
 
-1. 仅取 `id > last_message_id` 的消息做增量分析
+1. 只处理 `id > last_message_id` 的消息
 2. 新证据追加，不直接覆盖旧结论
-3. 发现冲突项时写入 `conflict_candidates`
-4. 由人工确认后升级为正式结论
+3. 冲突写入 `conflict_candidates`
+4. 人工确认后再提升为正式结论
 
-#### 阶段 D：纠偏回写
+### 阶段 D：纠偏回灌
 
-在采纳接口或新增纠偏接口中，把用户反馈写入 `corrections`：
+在采纳接口（或新增纠偏接口）写入 `corrections`：
 
-- “太正式了” -> Layer2 风格纠偏
-- “我不会这么说” -> Layer0/Layer2 强约束
-- “这个事实不对” -> memory_profile 对应字段纠偏
+1. “太正式了” -> `layer2_style`
+2. “我不会这么说” -> `layer0_hard_rules` / `layer2_style`
+3. “这个事实不对” -> `memory_profile` 对应字段
 
 ---
 
-## 5. 回复生成链路优化
+## 7. 回复生成链路优化（Java 实施版）
 
-### 5.1 Prompt 分层（强烈建议）
+### 7.1 Prompt 分层（强制建议）
 
-将 `_build_system_prompt` 拆成四层拼装，优先级从高到低：
+将 Prompt 组装拆成四层，优先级由高到低：
 
 1. 安全与硬规则层（Layer0）
-- 禁止越界表达、禁止虚构关键事实
-
 2. 人格行为层（Persona Layers）
-- layer2/3/4 的风格、情绪、关系行为
+3. 记忆事实层（Memory + Archive）
+4. 任务层（本轮需求：`custom_prompt`、`candidate_count`、长度限制、输出格式）
 
-3. 记忆事实层（Memory Profile + Archive）
-- ongoing topics、偏好、近期关键事件
+### 7.2 候选生成改为“两段式”
 
-4. 任务层（本轮需求）
-- `custom_prompt`、候选数、长度限制、输出 JSON 格式
+1. 先规划
+- 判定意图：安抚、推进、确认、拒绝、闲聊
+- 判定情绪强度与风险级别
 
-### 5.2 候选生成改为“两段式”
-
-1. 先规划（隐式或显式）
-- 判断本轮意图：安抚/推进/确认/拒绝/闲聊
-- 判断情绪强度与风险级别
-
-2. 再生成候选
-- 每条候选对应不同策略（稳妥/自然/高效率）
+2. 再生成
+- 每条候选采用不同策略（稳妥/自然/高效率）
 - 严格按 `candidate_count` 返回
 
-### 5.3 候选后处理增强
+### 7.3 候选后处理增强
 
-在 `_normalize_recommendations` 之前增加约束检查：
+在归一化前增加约束检查：
 
 1. Layer0 违规检查（硬拦截）
 2. 最近纠偏命中检查（高优先级修正）
-3. 风格分散度控制（防止3条只改几个字）
+3. 风格分散度控制（避免候选几乎重复）
 
 ---
 
-## 6. 数据与接口改造建议
+## 8. 接口与 DTO 调整建议
 
-### 6.1 低风险（优先做）
+### 8.1 训练接口
 
-1. 保持现有表结构，仅扩展 `summary_json` 结构。
-2. `train_persona` 支持增量模式：
-- `rebuild=false` 时基于 `last_message_id` 增量训练。
-3. `generate_recommendations` 读取并优先应用 `corrections`。
-4. 系统提示改为按 `candidate_count` 动态输出数量。
+`POST /api/v1/ai/personas/{personaId}/train`
 
-### 6.2 中风险（第二阶段）
+请求体新增建议：
 
-新增纠偏记录表（推荐）：
+1. `rebuild`：是否全量重建
+2. `fromMessageId`：可选增量起点
+3. `dryRun`：仅分析不落库
 
-- `ai_persona_corrections`
-  - `id, persona_id, contact_id, scope(persona|memory), field_path, old_value, new_value, source_text, created_at`
+响应体新增建议：
 
-收益：
+1. `profileVersion`
+2. `processedMessageCount`
+3. `conflictCount`
+4. `correctionHitCount`
 
-1. 纠偏可审计
-2. 可统计“哪些风格经常被否定”
-3. 可回滚错误纠偏
+### 8.2 推荐接口
 
-### 6.3 可选增强（第三阶段）
+`POST /api/v1/ai/recommendations`
 
-新增会话摘要表：
+请求体重点：
 
-- `ai_session_summaries`
-  - `id, contact_id, summary_json, round_count, created_at`
+1. `candidateCount`：动态候选数
+2. `customPrompt`：任务层附加需求
+3. `sceneTags`：场景标签（可选）
 
-在推荐生成前注入最近 1~3 条摘要，提升连续对话感。
+响应体重点：
 
----
-
-## 7. 代码落点（按当前项目）
-
-1. `service/app/api/v1/ai_config.py`
-- 重构 `train_persona`：样本对抽取、双通道分析、增量 merge、纠偏写入。
-
-2. `service/app/services/ai_recommend_service.py`
-- 重构 `_build_system_prompt` 为分层拼装。
-- 生成条数改为动态 `candidate_count`。
-- 加入 Layer0/纠偏优先检查。
-
-3. `service/app/services/chat_archive_service.py`
-- `memory_json` 扩充 `conflict_patterns/preferences/open_loops`。
-- 检索结果增加“近期+相关性”混合打分。
-
-4. `service/app/schemas/ai_config.py`
-- 扩展训练请求与响应字段（增量信息、冲突数、纠偏命中数）。
-
-5. `docs/apis/ai配置接口.md` 与 `docs/apis/ai推荐与统计接口.md`
-- 同步更新接口字段与流程说明。
+1. `recommendations[]`
+2. `strategyTag`（每条候选策略标记）
+3. `riskFlags`（命中的风险与修正规则）
 
 ---
 
-## 8. 分阶段实施计划
+## 9. 落地路径（从 Python 平滑迁移到 Java）
 
-### Phase 1（1-2 天，可快速见效）
+### Phase 1（1-2 天）
 
-1. 动态候选数修正
-2. Prompt 分层拼装
-3. `summary_json` v2 字段兼容读取（不破坏旧数据）
+1. 完成 Java API 骨架与 DTO 对齐
+2. `summary_json` 升级到 v2（兼容旧结构读取）
+3. 推荐接口按 `candidateCount` 动态返回
 
-### Phase 2（2-4 天，质量提升明显）
+### Phase 2（3-4 天）
 
-1. `train_persona` 改为样本对训练
-2. 增量 merge（`rebuild=false` 生效）
-3. 纠偏回写到 `summary_json.corrections`
+1. 训练改为“对话对样本 + 双通道分析”
+2. 支持 `rebuild=false` 增量 merge
+3. 纠偏回写 `summary_json.corrections`
 
-### Phase 3（3-5 天，形成闭环）
+### Phase 3（4-6 天）
 
-1. 纠偏独立表 + 回滚能力
-2. 会话摘要持久化与注入
-3. 指标看板（采纳率、改写率、纠偏率）
+1. 纠偏独立表落地 + 回滚能力
+2. 会话摘要持久化并在生成前注入
+3. 指标看板上线（采纳率、改写率、纠偏率、失败降级率）
 
 ---
 
-## 9. 验收标准（建议）
+## 10. 验收标准
 
 1. 训练质量
-- 同一联系人训练后，`profile_version` 递增且保留历史关键风格。
+- 同一联系人多次训练后，`profile_version` 稳定递增且保留关键历史特征
 
 2. 回复一致性
-- 用户连续 20 次请求中，“像本人语气”的主观满意度提升。
+- 连续 20 次请求中，“像本人语气”主观评分显著提升
 
 3. 可运营性
-- 能看到纠偏记录，并能确认其在下一轮回复已生效。
+- 能查看纠偏记录，并确认在下一轮回复中生效
 
 4. 稳定性
-- 模型调用失败时仍可返回合规 fallback 候选，不中断主流程。
+- LLM 调用失败时可返回可用 fallback 候选，不中断主流程
 
 ---
 
-## 10. 一句话总结
+## 11. 一句话总结
 
-参考 ex-skill-main 的最佳实践，建议把当前“统计型训练 + 单层提示生成”升级为“Persona/Memory 双通道训练 + 增量进化 + 纠偏即时生效”的闭环体系，这会显著提升回复的稳定性、真实性和可控性。
+把当前“统计型训练 + 单层提示生成”升级为“Persona/Memory 双通道 + 增量进化 + 纠偏即时生效”的 Java 化闭环体系，能显著提升回复稳定性、真实性与可控性。

@@ -29,6 +29,28 @@ export interface ContactListParams {
   sort_order?: string
 }
 
+export interface WechatContactPayload {
+  userName: string
+  nickName?: string
+  alias?: string
+  remark?: string
+  isFriend?: boolean
+}
+
+export interface ContactSyncResponse {
+  synced_count: number
+  cleanup_candidate_count: number
+  contacts: WechatContactPayload[]
+}
+
+export interface ContactCleanupRequest {
+  keep_user_names?: string[]
+}
+
+export interface ContactCleanupResponse {
+  deleted_count: number
+}
+
 export async function getContacts(params?: ContactListParams): Promise<Response<PageResponse<Contact>>> {
   return request.get('/contacts', { params })
 }
@@ -37,8 +59,12 @@ export async function getContact(id: number): Promise<Response<Contact>> {
   return request.get(`/contacts/${id}`)
 }
 
-export async function syncContacts(): Promise<Response<any>> {
+export async function syncContacts(): Promise<ContactSyncResponse> {
   return request.post('/contacts/sync')
+}
+
+export async function cleanupContacts(data?: ContactCleanupRequest): Promise<ContactCleanupResponse> {
+  return request.post('/contacts/cleanup', data ?? {})
 }
 
 export async function updateContact(id: number, data: Partial<Contact>): Promise<Response<Contact>> {

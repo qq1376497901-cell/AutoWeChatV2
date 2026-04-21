@@ -180,9 +180,10 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null
 const activeMenu = computed(() => route.path)
 
 const filteredConversations = computed(() => {
-  if (!searchKeyword.value) return conversations.value
+  const validConversations = conversations.value.filter(c => !isOfficialAccountSession(c))
+  if (!searchKeyword.value) return validConversations
   const keyword = searchKeyword.value.toLowerCase()
-  return conversations.value.filter(c =>
+  return validConversations.filter(c =>
     (c.nick_name?.toLowerCase().includes(keyword)) ||
     (c.remark?.toLowerCase().includes(keyword)) ||
     (c.user_name?.toLowerCase().includes(keyword))
@@ -195,6 +196,7 @@ function handleMenuSelect(index: string) {
 
 function selectConversation(item: Session) {
   selectedContact.value = item
+  void loadSessionAIStatus(item.id)
 }
 
 function handleContactUpdate(contact: Session) {
@@ -274,11 +276,16 @@ function getSessionAIStatus(sessionId: number): SessionAIStatus | undefined {
   return aiStatusMap.value.get(sessionId)
 }
 
-async function loadSessionAIStatus() {
+async function loadSessionAIStatus(sessionId: number) {
+  if (!sessionId) return
   try {
-    const res = await aiApi.getSessionAIStatus(searchKeyword.value)
-    const map = new Map<number, SessionAIStatus>()
-    res.items.forEach(item => map.set(item.session_id, item))
+    const res = await aiApi.getSessionAIStatus({ session_id: sessionId, exclude_official: true })
+    const map = new Map<number, SessionAIStatus>(aiStatusMap.value)
+    if (res.items?.length) {
+      map.set(sessionId, res.items[0])
+    } else {
+      map.delete(sessionId)
+    }
     aiStatusMap.value = map
   } catch (error) {
     console.error('Load session AI status error:', error)
@@ -296,14 +303,14 @@ async function loadOverviewStats() {
 async function loadSessions() {
   loading.value = true
   try {
-    const res = await sessionApi.getSessions()
+    const res = await sessionApi.getSessions({ exclude_official: true })
     conversations.value = res.items || []
     syncSelectedContactFromList()
 
-    await Promise.all([
-      loadSessionAIStatus(),
-      loadOverviewStats()
-    ])
+    await loadOverviewStats()
+    if (selectedContact.value?.id) {
+      await loadSessionAIStatus(selectedContact.value.id)
+    }
   } catch (error) {
     console.error('Load sessions error:', error)
     ElMessage.error('加载会话列表失败')

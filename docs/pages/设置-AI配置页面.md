@@ -94,6 +94,13 @@
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+调用记录展示建议（2026-04-22）：
+
+- `attempt_label`：`spring-ai` / `http-fallback`
+- `attempt_index`：同一 `trace_id` 下的调用序号
+- `trace_id`：前后端排障主键（用于串联推荐请求与调用日志）
+- 详情页重点展示：`request_body_json`、`response_body_text`、`error_message`
+
 ---
 
 ## 与会话页联动

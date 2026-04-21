@@ -2,7 +2,8 @@
 
 ## 基本信息
 
-- 路由文件：`service/app/api/v1/ai.py`
+- 路由文件：`service/src/main/java/com/autowechat/controller/AIController.java`
+- 核心服务：`AIRecommendationServiceImpl`、`AIChatCallServiceImpl`
 - 前缀：`/api/v1/ai`
 - 设计原则：AI代聊不单独拆新体系，统一并入“推荐接口”，通过模式参数控制行为。
 
@@ -69,13 +70,15 @@
 - 激活人格（`ai_personas`）
 - 人格训练画像（见 `ai配置接口.md` 人格训练部分）
 - 最近消息上下文 + 聊天归档记忆
-4. 生成候选回复。
-5. 打分与风控：风格一致性、可发送性、风险等级。
-6. 按模式处理：
+4. 通过 `AIChatCallService` 发起模型调用，默认优先 Spring AI。
+5. 模型不可用时自动降级到 OpenAI 兼容 HTTP 调用（使用当前激活配置的 `base_url/api_key/model`）。
+6. 打分与风控：风格一致性、可发送性、风险等级。
+7. 按模式处理：
 - `recommend`：直接返回候选
 - `semi_auto`：返回候选并标记 `needs_human_confirm=true`
 - `auto`：满足阈值且低风险则自动发送，否则转人工确认
-7. 落库：`ai_recommendations`、`ai_recommendation_usages`，并更新统计。
+8. 落库：`ai_recommendations`、`ai_recommendation_usages`，并更新统计。
+9. 调用日志：每次模型调用均写入 `ai_call_logs`，可在 `/api/v1/ai/call-logs*` 查看请求与返回详情。
 
 #### 1.4 关键规则
 
@@ -83,6 +86,8 @@
 - `style` 作为历史兼容字段逐步弱化（由人格主导）。
 - 无法调用模型时可降级模板，保证可用性。
 - 缓存命中条件需包含：`contact_id + latest_message_id + mode + prompt_hash + active_persona_id + persona_profile_version`。
+- 调用链路优先级：`spring-ai -> http-fallback -> template-fallback`。
+- 同一调用链共享 `trace_id`，用于日志排查与链路追踪。
 
 ---
 

@@ -2,6 +2,9 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
+const apiTarget = process.env.VITE_API_PROXY_TARGET || 'http://localhost:8080'
+const wsTarget = process.env.VITE_WS_PROXY_TARGET || 'ws://localhost:8080'
+
 export default defineConfig({
   plugins: [vue()],
   resolve: {
@@ -13,11 +16,11 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: apiTarget,
         changeOrigin: true
       },
       '/ws': {
-        target: 'ws://localhost:8000',
+        target: wsTarget,
         ws: true
       }
     }

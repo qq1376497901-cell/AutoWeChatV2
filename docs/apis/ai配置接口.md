@@ -2,7 +2,8 @@
 
 ## 基本信息
 
-- 路由文件：`service/app/api/v1/ai_config.py`
+- 路由文件：`service/src/main/java/com/autowechat/controller/AIConfigController.java`
+- 调用执行服务：`service/src/main/java/com/autowechat/service/impl/AIChatCallServiceImpl.java`
 - 前缀：`/api/v1/ai`
 - 设计原则：训练能力不单独拆模块，统一归入“人格管理”。
 
@@ -181,19 +182,26 @@
 - 路径：`/api/v1/ai/call-logs`
 - Query（建议）：
   - `page`、`page_size`
-  - `scene`：`recommendations | archive | config_test | fetch_models`
+  - `scene`：`recommendations.generate | archive | config_test | fetch_models`
   - `success`：`true | false`
   - `provider`
   - `config_id`
   - `trace_id`
   - `keyword`（匹配 url/model/error）
   - `time_from`、`time_to`
+  - `attempt_label`（建议，值：`spring-ai` / `http-fallback`）
 
 #### 5.2 详情接口
 
 - 方法：`GET`
 - 路径：`/api/v1/ai/call-logs/{log_id}`
 - 用途：查看完整请求与响应，便于调试。
+- 重点字段：
+  - `attempt_label`：本次调用通道（`spring-ai` / `http-fallback`）
+  - `attempt_index`：同一 `trace_id` 下的尝试序号
+  - `request_headers_json`、`request_body_json`
+  - `response_status_code`、`response_headers_json`、`response_body_text`
+  - `error_message`、`duration_ms`
 
 #### 5.3 清理接口
 

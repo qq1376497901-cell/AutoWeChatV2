@@ -235,7 +235,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Star, StarFilled, ChatDotRound, Edit } from '@element-plus/icons-vue'
 import * as contactApi from '@/api/contact'
 import type { Contact } from '@/api/contact'
@@ -332,8 +332,43 @@ async function doSyncContacts() {
   syncLoading.value = true
   try {
     const res = await contactApi.syncContacts()
-    const syncedCount = res.synced_count || res.data?.synced_count || 0
-    ElMessage.success(`同步成功，共 ${syncedCount} 个联系人`)
+    const syncedCount = res.synced_count || 0
+    const cleanupCandidateCount = res.cleanup_candidate_count || 0
+    const keepUserNames = (res.contacts || [])
+      .map((item) => item.userName)
+      .filter((name): name is string => Boolean(name))
+
+    if (cleanupCandidateCount <= 0) {
+      ElMessage.success(`同步成功，共 ${syncedCount} 个联系人，无需清理`)
+      await loadContacts()
+      return
+    }
+
+    try {
+      await ElMessageBox.confirm(
+        `同步完成，检测到 ${cleanupCandidateCount} 个本地多余联系人，是否立即清理？`,
+        '联系人清理确认',
+        {
+          confirmButtonText: '确认清理',
+          cancelButtonText: '暂不清理',
+          type: 'warning'
+        }
+      )
+    } catch {
+      ElMessage.success(`同步成功，共 ${syncedCount} 个联系人（已跳过清理）`)
+      await loadContacts()
+      return
+    }
+
+    const cleanupRes = await contactApi.cleanupContacts({
+      keep_user_names: keepUserNames
+    })
+    const deletedCount = cleanupRes.deleted_count || 0
+    if (deletedCount > 0) {
+      ElMessage.success(`同步成功 ${syncedCount} 个联系人，已清理 ${deletedCount} 个多余联系人`)
+    } else {
+      ElMessage.success(`同步成功，共 ${syncedCount} 个联系人，无需清理`)
+    }
     await loadContacts()
   } catch (error: any) {
     console.error('Sync contacts error:', error)

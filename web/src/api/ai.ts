@@ -140,6 +140,12 @@ export interface SessionAIStatusListResponse {
   items: SessionAIStatus[]
 }
 
+export interface SessionAIStatusQuery {
+  session_id?: number
+  keyword?: string
+  exclude_official?: boolean
+}
+
 export interface OverviewStats {
   today_conversations: number
   ai_recommendations_used: number
@@ -202,9 +208,9 @@ export async function getChatStats(contact_id: number, time_range: string = '7da
   }) as Promise<ChatStats>
 }
 
-export async function getSessionAIStatus(keyword?: string): Promise<SessionAIStatusListResponse> {
+export async function getSessionAIStatus(params?: SessionAIStatusQuery): Promise<SessionAIStatusListResponse> {
   return request.get('/sessions/ai-status', {
-    params: keyword ? { keyword } : {}
+    params: params || {}
   }) as Promise<SessionAIStatusListResponse>
 }
 
